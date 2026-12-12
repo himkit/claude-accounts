@@ -75,7 +75,11 @@ GH = os.environ.get("CLAUDE_SWITCH_GH") or shutil.which("gh", path="/opt/homebre
 
 LOGIN_FILES = ["Cookies", "Cookies-journal"]
 LOGIN_DIRS = ["Local Storage", "Session Storage", "IndexedDB", "WebStorage"]
-CONFIG_KEYS = ["oauth:tokenCacheV2", "lastKnownAccountUuid"]
+# Keys of Claude's config.json that belong to one account. oauth:tokenCache holds the Claude Code
+# (Code tab) token; oauth:staleSessionLatch records that the server wants a new sign-in. Left in place,
+# they keep the token of the account before the switch, and the Code tab asks to sign in again.
+CONFIG_KEYS = ["oauth:tokenCacheV2", "lastKnownAccountUuid", "oauth:tokenCache",
+               "oauth:staleSessionLatch", "lastActiveOrgUuid"]
 DEFAULTS = {"syncOnSwitch": False, "autoSaveLogins": True, "dailyBackup": True,
             "backupKeep": 7, "showNameInMenuBar": True, "hidden": [], "labels": {},
             "owned": [], "syncConfirmed": False, "order": [], "pinned": [],
@@ -1120,6 +1124,34 @@ def switch(target, force=False):
     return out
 
 
+CLAUDE_LOG = os.path.join(HOME, "Library", "Logs", "Claude", "main.log")
+# Lines Claude writes when the server refuses a Claude Code token because the sign-in is too old.
+# Not "clearing latched session_stale_relogin failures": that line means the problem went away.
+STALE_CODE_LOGIN = re.compile(r"must sign in again|failed \(session_stale_relogin")
+
+
+def code_login_stale(since):
+    """Did Claude log, at `since` or later, that Claude Code needs a new sign-in?"""
+    try:
+        with open(CLAUDE_LOG, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            f.seek(max(0, f.tell() - 2_000_000))
+            lines = f.read().decode("utf-8", "replace").splitlines()
+    except OSError:
+        return False
+    start = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(since - 2))
+    return any(l[:19] >= start and STALE_CODE_LOGIN.search(l) for l in lines if l[:2] == "20")
+
+
+def verified(target):
+    if code_login_stale(switch_times().get(target, time.time())):
+        log(f"verify: Claude Code needs a new sign-in for {target}")
+        return {"ok": False, "message": "Claude is signed in, but Claude Code asks you to sign in again: "
+                "the saved login of this account is too old. Click Sign in again in Claude. "
+                "The app saves the new login."}
+    return remember_version()
+
+
 def verify(target, timeout=45):
     target = resolve(target)
     end = time.time() + timeout
@@ -1127,10 +1159,10 @@ def verify(target, timeout=45):
         if claude_running() and current_account() == target and has_login():
             time.sleep(0 if TEST else 8)  # Claude drops a bad login a few seconds after start
             if current_account() == target and has_login():
-                return remember_version()
+                return verified(target)
         time.sleep(0.1 if TEST else 2)
     if current_account() == target and has_login():
-        return remember_version()
+        return verified(target)
     log(f"verify failed for {target}")
     if current_account() != target:
         return {"ok": False, "message": "Claude is not on this account. The switch did not finish."}
