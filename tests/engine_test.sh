@@ -519,4 +519,39 @@ check "the log names the error types" 'tail -1 "$U/home/switch.log" | grep -q "u
 rm -f "$U/home/profiles/$LB/Cookies"; cookiedb "$U/home/profiles/$LB/Cookies" "$PW" sessionKey=sk-ant-SECRET-B
 check "no lastActiveOrg is a login error, with no cookie" '[ "$(lv $LB "(a[\"ok\"], a[\"error\"], a[\"cookie\"])")" = "(False, '"'"'no-login'"'"', None)" ]'
 
+echo "claude code login travels with the account"
+# Claude keeps the Claude Code token in oauth:tokenCache, not in oauth:tokenCacheV2.
+K="$T/code"; mkdir -p "$K/app/claude-code-sessions" "$K/u"
+kenv() { CLAUDE_APP_DIR="$K/app" CLAUDE_SWITCH_HOME="$K/home" HOME="$K/u" E "$@"; }
+kcfg() { /usr/bin/python3 -c "import json;print(json.load(open('$K/app/config.json')).get('$1',''))"; }
+klogin() {
+  rm -f "$K/app/Cookies"; sqlite3 "$K/app/Cookies" "create table cookies(host_key,name,value); insert into cookies values('.claude.ai','sessionKey','c$1');"
+  echo "{\"locale\":\"en\",\"lastKnownAccountUuid\":\"$1\",\"oauth:tokenCacheV2\":\"v2-$1\",\"oauth:tokenCache\":\"code-$1\",\"oauth:staleSessionLatch\":\"latch-$1\",\"lastActiveOrgUuid\":\"org-$1\"}" > "$K/app/config.json"
+}
+klogin AAAAAAAA-1; kenv add >/dev/null
+check "add leaves no claude code token of A" '[ -z "$(kcfg oauth:tokenCache)" ] && [ -z "$(kcfg oauth:staleSessionLatch)" ] && [ -z "$(kcfg lastActiveOrgUuid)" ]'
+klogin BBBBBBBB-2; kenv switch AAAAAAAA >/dev/null
+check "switch loads the claude code token of A, not B" '[ "$(kcfg oauth:tokenCache)" = code-AAAAAAAA-1 ]'
+check "switch loads the stale-session latch of A" '[ "$(kcfg oauth:staleSessionLatch)" = latch-AAAAAAAA-1 ]'
+check "switch loads the org of A" '[ "$(kcfg lastActiveOrgUuid)" = org-AAAAAAAA-1 ]'
+check "other config kept" '[ "$(kcfg locale)" = en ]'
+kenv switch BBBBBBBB >/dev/null
+check "switch back loads the claude code token of B" '[ "$(kcfg oauth:tokenCache)" = code-BBBBBBBB-2 ]'
+# An old profile has only the two first keys: the token of the account before must still go.
+/usr/bin/python3 -c "import json;p='$K/home/profiles/AAAAAAAA-1/config-keys.json';d=json.load(open(p));[d.pop(k, None) for k in ('oauth:tokenCache','oauth:staleSessionLatch','lastActiveOrgUuid')];json.dump(d,open(p,'w'))"
+kenv switch AAAAAAAA >/dev/null
+check "profile saved before 1.4: no token of B is left" '[ -z "$(kcfg oauth:tokenCache)" ] && [ "$(kcfg oauth:tokenCacheV2)" = v2-AAAAAAAA-1 ]'
+
+echo "verify sees a claude code sign-in that is too old"
+touch "$K/app/.running"; mkdir -p "$K/u/Library/Logs/Claude"; ML="$K/u/Library/Logs/Claude/main.log"
+echo "2020-01-01 00:00:00 [info] oauth: /authorize not sent: the server says this sign-in is too old (session_stale_relogin), so the person must sign in again" > "$ML"
+check "a stale line from before the switch is ignored" 'kenv verify AAAAAAAA | grep -q "\"ok\": true"'
+echo "$(date "+%Y-%m-%d %H:%M:%S") [info] [oauth] clearing latched session_stale_relogin failures" >> "$ML"
+check "a cleared latch is not a failure" 'kenv verify AAAAAAAA | grep -q "\"ok\": true"'
+echo "$(date "+%Y-%m-%d %H:%M:%S") [info] oauth: /authorize not sent: the server says this sign-in is too old (session_stale_relogin), so the person must sign in again" >> "$ML"
+out="$(kenv verify AAAAAAAA)"
+check "a stale sign-in after the switch fails verify" 'echo "$out" | grep -q "\"ok\": false"'
+check "...and names Claude Code" 'echo "$out" | grep -q "Claude Code"'
+rm -f "$K/app/.running"
+
 echo; echo "$pass passed, $fail failed"; [ "$fail" = 0 ]
