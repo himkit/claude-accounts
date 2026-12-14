@@ -493,7 +493,7 @@ final class Store: ObservableObject {
     func uninstall() {
         guard Dialog.confirm("Uninstall Claude Accounts?",
             """
-            This removes the app, the login item and the claude-switch and claude-accounts commands. \
+            This removes the app, the login item and the claude-switch command. \
             Claude and its sessions do not change.
 
             These stay, so you can install again without losing anything:

@@ -35,7 +35,7 @@ func main() async {
     let fail = await engine.run(["fail"])
     check("error result is not ok", !fail.ok)
     check("error message has no ERROR prefix", fail.output == "Claude did not quit.")
-    let ok = await engine.run(["share", "--dry-run"])
+    let ok = await engine.run(["sync", "--dry-run"])
     check("json of a good result", ok.ok && ok.json["count"] as? Int == 4)
     let bad = await engine.run(["badjson"])
     check("json of non-JSON output is empty", bad.json.isEmpty)
@@ -417,8 +417,8 @@ func main() async {
     check("no what's new when the version did not change", Promotion.whatsNew(current: "1.3.0", lastSeen: "1.3.0") == nil)
     check("no what's new for a development build", Promotion.whatsNew(current: "1.2.0-8-g68e5dc3", lastSeen: "1.2.0") == nil)
     check("only release versions are remembered", Promotion.isRelease("1.3.0") && !Promotion.isRelease("1.2.0-8-g68e5dc3") && !Promotion.isRelease("ci-abc1234"))
-    check("the repo and release links", Promotion.repoURL.absoluteString == "https://github.com/jomonkj/claude-accounts"
-          && Promotion.releaseURL(version: "1.3.0").absoluteString == "https://github.com/jomonkj/claude-accounts/releases/tag/v1.3.0")
+    check("the repo and release links", Promotion.repoURL.absoluteString == "https://github.com/himkit/claude-accounts"
+          && Promotion.releaseURL(version: "1.3.0").absoluteString == "https://github.com/himkit/claude-accounts/releases/tag/v1.3.0")
 
     try? FileManager.default.removeItem(at: log)
     print("\n\(passed) passed, \(failed) failed")
