@@ -27,7 +27,7 @@ struct SectionTitle: View {
     var body: some View {
         Text(text.uppercased())
             .font(.system(size: 10, weight: .semibold)).foregroundStyle(.secondary)
-            .padding(.horizontal, 16).padding(.top, 10).padding(.bottom, 2)
+            .padding(.horizontal, Theme.contentPadding).padding(.top, 12).padding(.bottom, 4)
     }
 }
 
@@ -39,8 +39,8 @@ struct HoverRow<Content: View>: View {
     @State private var hover = false
     var body: some View {
         content
-            .padding(.horizontal, 10).padding(.vertical, 8)
-            .background(RoundedRectangle(cornerRadius: 8).fill(
+            .padding(.horizontal, Theme.rowHPadding).padding(.vertical, 8)
+            .background(RoundedRectangle(cornerRadius: Theme.cornerRadius).fill(
                 selected ? Color.accentColor.opacity(0.09) : hover && highlight ? Color.primary.opacity(0.06) : .clear))
             .contentShape(Rectangle())
             .onHover { hover = $0 }
@@ -53,9 +53,9 @@ struct AccountRow: View {
 
     var body: some View {
         HoverRow(highlight: !account.current, selected: account.current) {
-            HStack(spacing: 10) {
+            HStack(spacing: 12) {
                 Avatar(account: account)
-                VStack(alignment: .leading, spacing: 3) {
+                VStack(alignment: .leading, spacing: 4) {
                     titleLine
                     if let line = account.detailsLine {
                         Text(line).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail)
@@ -85,7 +85,7 @@ struct AccountRow: View {
 
     /// Name, then small marks: pinned, mine, and a key when the login is saved (time in the help text).
     var titleLine: some View {
-        HStack(spacing: 5) {
+        HStack(spacing: 6) {
             Text(account.title).font(.system(size: 13, weight: .semibold)).lineLimit(1).truncationMode(.middle)
             if store.isPinned(account) {
                 Image(systemName: "pin.fill").font(.system(size: 9)).foregroundStyle(.secondary)
@@ -132,7 +132,7 @@ struct LiveUsageToggle: View {
         } label: {
             Label("Usage", systemImage: on ? "chart.bar.fill" : "chart.bar")
                 .font(.system(size: 10, weight: .semibold))
-                .padding(.horizontal, 7).padding(.vertical, 2)
+                .padding(.horizontal, 8).padding(.vertical, 4)
                 .background(Capsule().fill(on ? Color.accentColor.opacity(0.18) : Color.primary.opacity(0.07)))
                 .foregroundStyle(on ? Color.accentColor : Color.secondary)
         }
@@ -155,7 +155,7 @@ struct LiveUsageView: View {
     var body: some View {
         switch state {
         case .bars(let bars, let lastRead, let reason):
-            VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: .leading, spacing: 4) {
                 ForEach(bars, id: \.label) { UsageBarView(bar: $0) }
                 // Reset times only for high and critical bars, where they matter; on one line, so
                 // every bar keeps its full width and the percents line up down the panel.
@@ -195,21 +195,21 @@ struct UsageBarView: View {
     }
 
     var body: some View {
-        HStack(spacing: 5) {
+        HStack(spacing: 8) {
             Text(bar.label).font(.system(size: 10, weight: .medium)).foregroundStyle(.secondary)
                 .lineLimit(1).truncationMode(.tail)
-                .frame(width: 38, alignment: .leading)
+                .frame(width: Theme.barLabelWidth, alignment: .leading)
             GeometryReader { g in
                 ZStack(alignment: .leading) {
                     Capsule().fill(Color.primary.opacity(0.12))
                     Capsule().fill(color).frame(width: max(g.size.width * bar.fraction, bar.fraction > 0 ? 4 : 0))
                 }
             }
-            .frame(height: 5)
+            .frame(height: Theme.barHeight)
             // Only a high or critical percent draws the eye; a normal one stays quiet.
             Text(bar.text).font(.system(size: 10.5, weight: bar.level == .normal ? .medium : .semibold)).monospacedDigit()
                 .foregroundStyle(bar.level == .normal ? AnyShapeStyle(.secondary) : AnyShapeStyle(color))
-                .frame(width: 32, alignment: .trailing)
+                .frame(width: Theme.barValueWidth, alignment: .trailing)
         }
         .frame(maxWidth: .infinity)
     }
@@ -245,9 +245,9 @@ struct PausedRow: View {
 
     var body: some View {
         HoverRow {
-            HStack(spacing: 10) {
+            HStack(spacing: 12) {
                 Image(systemName: "pause.circle.fill").font(.system(size: 22)).foregroundStyle(.orange)
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: 4) {
                     Text(session.title).font(.system(size: 12, weight: .medium)).lineLimit(1).truncationMode(.tail)
                     TimelineView(.periodic(from: .now, by: 30)) { ctx in
                         Text(subtitle(ctx.date)).font(.system(size: 10.5)).foregroundStyle(.secondary).lineLimit(1)
@@ -284,9 +284,9 @@ struct BannerView: View {
             Button(action: close) { Image(systemName: "xmark").font(.system(size: 9, weight: .bold)) }
                 .buttonStyle(.borderless).foregroundStyle(.secondary)
         }
-        .padding(10)
-        .background(RoundedRectangle(cornerRadius: 8).fill(tint.opacity(0.12)))
-        .padding(.horizontal, 10).padding(.top, 8)
+        .padding(Theme.cardPadding)
+        .background(RoundedRectangle(cornerRadius: Theme.cornerRadius).fill(tint.opacity(0.12)))
+        .padding(.horizontal, Theme.cardPadding).padding(.top, 8)
     }
 }
 
@@ -307,9 +307,9 @@ struct StarRequestCard: View {
                     .buttonStyle(.borderedProminent).controlSize(.small)
             }
         }
-        .padding(10)
-        .background(RoundedRectangle(cornerRadius: 8).fill(Color.yellow.opacity(0.12)))
-        .padding(.horizontal, 10).padding(.top, 8)
+        .padding(Theme.cardPadding)
+        .background(RoundedRectangle(cornerRadius: Theme.cornerRadius).fill(Color.yellow.opacity(0.12)))
+        .padding(.horizontal, Theme.cardPadding).padding(.top, 8)
     }
 }
 
@@ -326,9 +326,9 @@ struct WhatsNewCard: View {
             Button { store.closeWhatsNew(open: false) } label: { Image(systemName: "xmark").font(.system(size: 9, weight: .bold)) }
                 .buttonStyle(.borderless).foregroundStyle(.secondary)
         }
-        .padding(10)
-        .background(RoundedRectangle(cornerRadius: 8).fill(Color.accentColor.opacity(0.1)))
-        .padding(.horizontal, 10).padding(.top, 8)
+        .padding(Theme.cardPadding)
+        .background(RoundedRectangle(cornerRadius: Theme.cornerRadius).fill(Color.accentColor.opacity(0.1)))
+        .padding(.horizontal, Theme.cardPadding).padding(.top, 8)
     }
 }
 
@@ -349,9 +349,9 @@ struct MenuView: View {
                     Spacer()
                     Button("Update") { store.installUpdate() }.controlSize(.small).disabled(store.busy != nil)
                 }
-                .padding(10)
-                .background(RoundedRectangle(cornerRadius: 8).fill(Color.blue.opacity(0.1)))
-                .padding(.horizontal, 10).padding(.top, 8)
+                .padding(Theme.cardPadding)
+                .background(RoundedRectangle(cornerRadius: Theme.cornerRadius).fill(Color.blue.opacity(0.1)))
+                .padding(.horizontal, Theme.cardPadding).padding(.top, 8)
             }
             if let g = store.status?.guardBanner, store.banner == nil { BannerView(banner: g) {} }
             if let w = store.wrongAccountHint, store.banner == nil { BannerView(banner: .warning(w)) {} }
@@ -360,11 +360,11 @@ struct MenuView: View {
                     HStack(alignment: .lastTextBaseline) {
                         SectionTitle(text: "Accounts")
                         Spacer()
-                        LiveUsageToggle().padding(.trailing, 14)
+                        LiveUsageToggle().padding(.trailing, Theme.contentPadding)
                     }
                     VStack(spacing: 1) {
                         ForEach(store.visibleAccounts) { AccountRow(account: $0) }
-                    }.padding(.horizontal, 6)
+                    }.padding(.horizontal, Theme.rowHPadding)
                     if store.hiddenCount > 0 {
                         Button(store.showHidden ? "Hide \(store.hiddenCount) hidden accounts" : "Show \(store.hiddenCount) hidden accounts") {
                             store.showHidden.toggle()
@@ -373,7 +373,7 @@ struct MenuView: View {
                     }
                     if let paused = store.status?.paused, !paused.isEmpty {
                         SectionTitle(text: "Stopped on usage limit")
-                        VStack(spacing: 1) { ForEach(paused) { PausedRow(session: $0) } }.padding(.horizontal, 6)
+                        VStack(spacing: 1) { ForEach(paused) { PausedRow(session: $0) } }.padding(.horizontal, Theme.rowHPadding)
                         if store.status?.canSwitchElsewhere == true {
                             Text("Switch to another account to continue now, then open the session and type \"continue\".")
                                 .font(.system(size: 10)).foregroundStyle(.secondary).padding(.horizontal, 16).padding(.top, 2)
@@ -390,7 +390,7 @@ struct MenuView: View {
             Divider()
             footer
         }
-        .frame(width: 380)
+        .frame(width: Theme.panelWidth)
         .task { await store.refresh(); await store.refreshLiveUsage(panelOpened: true) }
         .background(WindowReader { store.panelWindow = $0 })
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in
@@ -399,7 +399,7 @@ struct MenuView: View {
     }
 
     var header: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 12) {
             if let c = store.current { Avatar(account: c, size: 30) }
             else { Image(systemName: "person.crop.circle.badge.questionmark").font(.system(size: 24)).foregroundStyle(.secondary) }
             VStack(alignment: .leading, spacing: 1) {
@@ -413,7 +413,7 @@ struct MenuView: View {
                     .buttonStyle(.borderless).help("Refresh")
             }
         }
-        .padding(12)
+        .padding(.horizontal, Theme.contentPadding).padding(.vertical, 12)
     }
 
     var headerSubtitle: String {
@@ -433,11 +433,11 @@ struct MenuView: View {
             .menuStyle(.borderlessButton).fixedSize()
         }
         .controlSize(.small).disabled(store.busy != nil)
-        .padding(.horizontal, 12).padding(.vertical, 10)
+        .padding(.horizontal, Theme.contentPadding).padding(.vertical, 8)
     }
 
     var footer: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 16) {
             Text("v\(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "dev")")
                 .font(.system(size: 10)).foregroundStyle(.tertiary)
             Spacer()
@@ -446,7 +446,7 @@ struct MenuView: View {
             Button("Quit") { NSApp.terminate(nil) }.keyboardShortcut("q")
         }
         .buttonStyle(.borderless).font(.system(size: 11))
-        .padding(.horizontal, 12).padding(.vertical, 9)
+        .padding(.horizontal, Theme.contentPadding).padding(.vertical, 8)
     }
 }
 
