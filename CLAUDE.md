@@ -2,7 +2,7 @@
 
 ### Issue tracker
 
-Issues and specs live in GitHub Issues for jomonkj/claude-accounts, with the `gh` CLI. See `docs/agents/issue-tracker.md`.
+Issues and specs live in GitHub Issues for himkit/claude-accounts, with the `gh` CLI. See `docs/agents/issue-tracker.md`.
 
 ### Triage labels
 

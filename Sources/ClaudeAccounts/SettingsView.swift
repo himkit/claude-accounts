@@ -36,7 +36,7 @@ struct EngineToggle: View {
     var body: some View {
         Toggle(isOn: Binding(get: { store.status?.settings[keyPath: value] ?? false },
                              set: { store.set(key, $0) })) {
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: 4) {
                 Text(title)
                 Text(help).font(.caption).foregroundStyle(.secondary)
             }
@@ -52,7 +52,7 @@ struct ShortcutToggle: View {
 
     var body: some View {
         Toggle(isOn: Binding(get: { key.isOn }, set: { store.setShortcut(key, $0) })) {
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: 4) {
                 Text("\(title)  \(key.label)")
                 Text("Works from any app. Turn it off if another app uses this key.").font(.caption).foregroundStyle(.secondary)
             }
@@ -66,7 +66,7 @@ struct GeneralTab: View {
         Form {
             Toggle(isOn: Binding(get: { store.launchAtLogin },
                                  set: { LoginItem.set($0); store.launchAtLogin = LoginItem.isEnabled })) {
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: 4) {
                     Text("Open at login")
                     Text("Keep Claude Accounts in the menu bar after a restart.").font(.caption).foregroundStyle(.secondary)
                 }
@@ -77,7 +77,7 @@ struct GeneralTab: View {
                          key: "autoSaveLogins", value: \.autoSaveLogins)
             if store.status?.settings.liveUsageOn == true {
                 Toggle(isOn: Binding(get: { store.usageWarningOn }, set: { store.setUsageWarning($0) })) {
-                    VStack(alignment: .leading, spacing: 2) {
+                    VStack(alignment: .leading, spacing: 4) {
                         Text("Warn at 90% of the 5-hour limit")
                         Text("A notification names your account with the most free capacity, with a Switch button. Once for each 5-hour window.")
                             .font(.caption).foregroundStyle(.secondary)
@@ -127,7 +127,7 @@ struct AccountsTab: View {
                     HStack(spacing: 8) {
                         if store.isPinned(a) { Image(systemName: "pin.fill").font(.caption2).foregroundStyle(.secondary) }
                         Avatar(account: a, size: 22)
-                        VStack(alignment: .leading, spacing: 0) {
+                        VStack(alignment: .leading, spacing: 2) {
                             Text(a.title).lineLimit(1).truncationMode(.middle)
                             Text(a.settingsSubtitle).font(.caption2).foregroundStyle(.secondary)
                                 .lineLimit(1).truncationMode(.middle)
@@ -137,7 +137,7 @@ struct AccountsTab: View {
                 }
                 .width(min: 160, ideal: 180, max: 220)
                 TableColumn("Plan") { a in
-                    VStack(alignment: .leading, spacing: 0) {
+                    VStack(alignment: .leading, spacing: 2) {
                         Text(a.planText).lineLimit(1)
                         if let org = a.details?.orgName {
                             Text(org).font(.caption2).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail)
@@ -189,7 +189,7 @@ struct AccountsTab: View {
                 Label(problem, systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.orange)
             }
         }
-        .padding()
+        .padding(Theme.contentPadding)
     }
 }
 
@@ -231,7 +231,7 @@ struct BackupsTab: View {
     @State private var selection: String?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 16) {
             Form {
                 EngineToggle(title: "Daily backup", help: "Copy all session lists to ~/Backups/claude-sessions once a day.",
                              key: "dailyBackup", value: \.dailyBackup)
@@ -260,7 +260,7 @@ struct BackupsTab: View {
                 }
             }
         }
-        .padding()
+        .padding(Theme.contentPadding)
     }
 }
 
@@ -360,7 +360,7 @@ struct SettingsUsageCell: View {
     var body: some View {
         switch state {
         case .bars(let bars, let lastRead, let reason):
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: 4) {
                 ForEach(bars.prefix(2), id: \.label) { UsageBarView(bar: $0) }
             }
             .opacity(lastRead == nil ? 1 : 0.6)

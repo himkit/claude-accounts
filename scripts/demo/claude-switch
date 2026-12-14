@@ -42,5 +42,16 @@ JSON
 JSON
   ;;
   update-check) echo '{"available": false}' ;;
+  help|-h|--help) cat <<TXT
+Commands:
+  list, switch <account> [--force], add [--force], sync [--dry-run], backup, backups,
+  restore <name>, forget <account>, recover, report [--app-setting k=v], uninstall, help
+  (no command = list)
+
+Used by the app (JSON, not documented): status, verify, save-login, tick, usage-cookies,
+  remove, label, mine, not-mine, hide, unhide, pin, unpin, order, set, open-session,
+  update-check, update-install
+TXT
+  ;;
   *) echo '{"ok": true}' ;;
 esac

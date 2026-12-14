@@ -2,7 +2,7 @@
 # Install Claude Accounts for one user.
 #
 # From the latest GitHub Release (no sign-in, no gh needed):
-#   curl -fsSL https://github.com/jomonkj/claude-accounts/releases/latest/download/install-release.sh | bash
+#   curl -fsSL https://github.com/himkit/claude-accounts/releases/latest/download/install-release.sh | bash
 # A given release:       ... | bash -s -- --tag v1.0.0
 # A local build:         scripts/install-release.sh --app "build/Claude Accounts.app"
 #
@@ -11,7 +11,7 @@
 # flag (the app is not notarized), links the CLI into ~/.local/bin, adds the login item,
 # and opens the app.
 set -euo pipefail
-REPO="${CLAUDE_ACCOUNTS_REPO:-jomonkj/claude-accounts}"
+REPO="${CLAUDE_ACCOUNTS_REPO:-himkit/claude-accounts}"
 # Test seam: tests point CLAUDE_ACCOUNTS_API to a file:// folder.
 API="${CLAUDE_ACCOUNTS_API:-https://api.github.com}"; API="${API%/}"
 WEB="${CLAUDE_ACCOUNTS_WEB:-https://github.com}"; WEB="${WEB%/}"
@@ -28,6 +28,12 @@ while [ $# -gt 0 ]; do
 done
 
 WORK="$(mktemp -d)"; trap 'rm -rf "$WORK"' EXIT
+
+# The engine is Python and macOS has no python3 without the Xcode Command Line Tools.
+if ! /usr/bin/python3 -c 'import json, re, sys' >/dev/null 2>&1; then
+  echo "Claude Accounts needs the Xcode Command Line Tools. Run: xcode-select --install" >&2
+  exit 1
+fi
 
 fetch() { /usr/bin/curl -fsSL --proto "$PROTO" --proto-redir =https --retry 2 --max-time 300 "$@"; }
 
@@ -92,7 +98,6 @@ fi
 
 RES="$DEST/Contents/Resources/claude-switch"
 ln -sf "$RES" "$HOME/.local/bin/claude-switch"
-ln -sf "$RES" "$HOME/.local/bin/claude-accounts"
 
 /usr/bin/python3 - "$HOME/Library/LaunchAgents/local.claude-accounts.plist" "$DEST/Contents/MacOS/ClaudeAccounts" <<'EOF'
 import plistlib, sys
@@ -103,4 +108,4 @@ EOF
 VERSION="$(/usr/bin/defaults read "$DEST/Contents/Info" CFBundleShortVersionString 2>/dev/null || echo '?')"
 [ -n "$NO_OPEN" ] || open "$DEST"
 echo "Installed Claude Accounts $VERSION in $DEST"
-case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) echo "Add ~/.local/bin to PATH to use claude-accounts in Terminal." ;; esac
+case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) echo "Add ~/.local/bin to PATH to use claude-switch in Terminal." ;; esac

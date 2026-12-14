@@ -5,7 +5,7 @@ import Foundation
 /// after an update. Nothing is sent anywhere: the counts stay in the app's preferences, and the
 /// app never stars the repo itself.
 public enum Promotion {
-    public static let repoURL = URL(string: "https://github.com/jomonkj/claude-accounts")!
+    public static let repoURL = URL(string: "https://github.com/himkit/claude-accounts")!
 
     public static func releaseURL(version: String) -> URL {
         repoURL.appendingPathComponent("releases/tag/v\(version)")

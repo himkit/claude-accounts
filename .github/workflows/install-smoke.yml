@@ -19,7 +19,7 @@ jobs:
       - name: No gh on PATH
         run: '! command -v gh'
       - name: Install with the README command
-        run: curl -fsSL https://github.com/jomonkj/claude-accounts/releases/latest/download/install-release.sh | bash -s -- --no-open
+        run: curl -fsSL https://github.com/himkit/claude-accounts/releases/latest/download/install-release.sh | bash -s -- --no-open
       - name: Check the installed app
         run: |
           set -eu
@@ -27,7 +27,7 @@ jobs:
           test -x "$APP/Contents/MacOS/ClaudeAccounts"
           if xattr -r "$APP" | grep -q com.apple.quarantine; then echo "quarantine flag left"; exit 1; fi
           VERSION="$(defaults read "$APP/Contents/Info" CFBundleShortVersionString)"
-          LATEST="$(curl -fsSLI -o /dev/null -w "%{url_effective}" https://github.com/jomonkj/claude-accounts/releases/latest)"; LATEST="${LATEST##*/tag/}"
+          LATEST="$(curl -fsSLI -o /dev/null -w "%{url_effective}" https://github.com/himkit/claude-accounts/releases/latest)"; LATEST="${LATEST##*/tag/}"
           echo "installed $VERSION, latest $LATEST"
           test "v$VERSION" = "$LATEST"
           OUT="$("$HOME/.local/bin/claude-switch" update-check "$VERSION")"

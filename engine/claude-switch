@@ -4,37 +4,21 @@
 Saves the Claude desktop login of each account so you can switch back without
 signing in again, and can share sessions across accounts.
 
-Commands (all print JSON unless noted):
-  status                      accounts, saved logins, paused sessions, settings
-  list                        human-readable table (default for `claude-accounts`)
+Commands:
+  list                        human-readable table (default when no command is given)
   switch <account> [--force]  quit Claude, save this login, load <account>, open Claude
-  verify <account>            wait until Claude runs signed in as <account>
   add [--force]               quit Claude, save this login, open Claude signed out
-  save-login <account>        save the login if Claude is signed in to <account> (sign in to save)
-  recover                     finish or roll back a switch that stopped in the middle
   sync [--dry-run]            two-way sync of session lists between "mine" accounts
-  share [--dry-run]           old name for sync
-  mine|not-mine <account>     mark an account as yours (sync uses only these)
+  backup                      copy all session lists to ~/Backups/claude-sessions
   backups                     list backups
   restore <name>              restore a backup (the current state is backed up first)
-  tick                        periodic job: auto-save login, daily backup
-  backup                      copy all session lists to ~/Backups/claude-sessions
-  label [<account>] <name>    name an account (no account = current one)
   forget <account>            delete the saved login of an account
-  remove <account>            remove an account: its login, name and settings; its sessions
-                              move into the backups (restore them from there)
-  hide|unhide <account>       hide an account from the list
-  order <account>...          set the account order in the panel (new accounts go last)
-  pin|unpin <account>         pin an account to the top of the panel
-  set <key> <value>           change a setting (true/false or a number)
-  open-session <session-id>   open a session in Claude
-  update-check <version>      is a newer GitHub Release out? (curl; gh only as a fallback)
-  update-install <tag>        download, check and install a release, then reopen the app
-  uninstall                   remove the app, the login item and the CLI links (keeps saved logins and backups)
+  recover                     finish or roll back a switch that stopped in the middle
   report [--app-setting k=v]  debug report as text, with no emails and no account IDs
-  usage-cookies               claude.ai cookies of each account, for the app's live usage request
-                              (password on stdin; output only to the app; see docs/usage-live.md)
-                              (the app adds its own settings, such as the keyboard shortcuts)
+  uninstall                   remove the app, the login item and the CLI link (keeps saved logins and backups)
+  help                        this text
+
+Used by the app (JSON, not documented): status, verify, save-login, tick, usage-cookies, remove, label, mine, not-mine, hide, unhide, pin, unpin, order, set, open-session, update-check, update-install
 
 <account> is a full account UUID or its first 8 characters.
 """
@@ -59,7 +43,7 @@ CLI_JSON = f"{HOME}/.claude.json"
 TEST = bool(os.environ.get("CLAUDE_SWITCH_TEST"))
 CLAUDE_BIN = "/Applications/Claude.app/Contents/MacOS/Claude"
 BUNDLE_ID = "com.anthropic.claudefordesktop"
-REPO = os.environ.get("CLAUDE_ACCOUNTS_REPO", "jomonkj/claude-accounts")
+REPO = os.environ.get("CLAUDE_ACCOUNTS_REPO", "himkit/claude-accounts")
 # Updates: the public GitHub API with curl (no sign-in). gh is only a fallback.
 # CLAUDE_ACCOUNTS_API is a test seam: tests point it to a file:// folder.
 API = os.environ.get("CLAUDE_ACCOUNTS_API", "https://api.github.com").rstrip("/")
@@ -1599,9 +1583,9 @@ def trash_item(path):
 
 
 def main(argv):
-    cmd, args = (argv[1] if len(argv) > 1 else "status"), argv[2:]
-    if os.path.basename(argv[0]) == "claude-accounts" and len(argv) == 1:
-        cmd = "list"
+    cmd, args = (argv[1] if len(argv) > 1 else "list"), argv[2:]
+    if cmd in ("help", "-h", "--help"):
+        print(__doc__); return 0
     s = settings()
     if cmd == "status":
         out = status()
@@ -1618,7 +1602,7 @@ def main(argv):
         out = save_signed_in(args[0] if args else "")
     elif cmd == "recover":
         out = recover()
-    elif cmd in ("sync", "share"):
+    elif cmd == "sync":
         out = sync_cmd("--dry-run" in args)
     elif cmd in ("mine", "not-mine"):
         acc = resolve(args[0] if args else "")
