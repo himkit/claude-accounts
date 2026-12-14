@@ -78,8 +78,10 @@ Needs macOS 14 or later and the Xcode Command Line Tools (`xcode-select --instal
 ```bash
 brew tap himkit/tap
 brew trust himkit/tap          # if your Homebrew asks
-brew install --cask --no-quarantine himkit/tap/claude-accounts
+brew install --cask himkit/tap/claude-accounts
 ```
+
+The app is not notarized. Homebrew removed `--no-quarantine` from its commands, so the cask removes the quarantine flag itself after each install and upgrade; do not add the flag, current Homebrew refuses it.
 
 **By hand:**
 
@@ -112,7 +114,7 @@ To read the script first, open [install-release.sh](scripts/install-release.sh).
 - **No network, except updates and, if you turn it on, live usage.** The app connects only to the public GitHub API, at launch and at most once a day, to check for a new release. It sends no account data.
 - **Delete a login.** `claude-switch forget <account>` deletes the saved login of one account. Settings → Accounts → Remove removes the whole account.
 
-**Updates:** the app checks GitHub Releases at launch, then at most once a day (and when you click **Check now** in Settings). When a new version exists, the panel shows **Update**. With Homebrew: `brew upgrade --cask --no-quarantine himkit/tap/claude-accounts`. The Update button in the panel installs to `~/Applications`, so if you installed with Homebrew, use brew.
+**Updates:** the app checks GitHub Releases at launch, then at most once a day (and when you click **Check now** in Settings). When a new version exists, the panel shows **Update**. With Homebrew: `brew upgrade --cask himkit/tap/claude-accounts`. The Update button in the panel installs to `~/Applications`, so if you installed with Homebrew, use brew.
 
 **Uninstall:** Settings → About → Uninstall, or `claude-switch uninstall`.
 
