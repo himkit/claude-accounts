@@ -128,8 +128,8 @@ struct AccountsTab: View {
                         if store.isPinned(a) { Image(systemName: "pin.fill").font(.caption2).foregroundStyle(.secondary) }
                         Avatar(account: a, size: 22)
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(a.title).lineLimit(1).truncationMode(.middle)
-                            Text(a.settingsSubtitle).font(.caption2).foregroundStyle(.secondary)
+                            Text(a.panelTitle).lineLimit(1).truncationMode(.middle)
+                            Text(([a.details?.email.flatMap { a.panelTitle.contains($0) ? nil : $0 }, String(a.id.prefix(8))]).compactMap { $0 }.joined(separator: " · ")).font(.caption2).foregroundStyle(.secondary)
                                 .lineLimit(1).truncationMode(.middle)
                         }
                     }
