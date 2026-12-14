@@ -31,8 +31,8 @@ Sessions are stored per account. Claude Accounts can sync the session lists of y
 ## Features
 
 - **One-click switch** from the menu bar panel.
-- **Automatic login save.** Every 5 minutes, the app saves the login that Claude uses now.
-- **Two-way session sync** between the accounts that you mark as "mine". You see a preview first, and a backup is made first. Accounts that are not "mine" are never read or written.
+- **Automatic login save.** Every 5 minutes, the app reads the account Claude uses now, and saves its login when the saved copy is missing or more than 6 hours old.
+- **Two-way session sync** between the accounts that you mark as "mine". You see a preview first, and a backup is made first. Sync never reads or writes accounts that are not "mine".
 - **Stopped on usage limit.** The panel lists sessions that stopped on the usage limit, with the time the limit resets. A notification offers a switch to another of your accounts. The app never switches by itself.
 - **Wrong-account warning** when the active account has few sessions and another account has many.
 - **Daily backups and restore.** A restore backs up the current state first, so you can undo it.
@@ -71,18 +71,26 @@ New in 1.3:
 
 ## Install
 
-Needs macOS 14 or later. No GitHub account or GitHub CLI is needed.
+Needs macOS 14 or later and the Xcode Command Line Tools (`xcode-select --install`): the engine is Python, and macOS has no `python3` without them. Homebrew needs them too. No GitHub account or GitHub CLI is needed.
+
+**With Homebrew:**
+
+```bash
+brew tap himkit/tap
+brew trust himkit/tap          # if your Homebrew asks
+brew install --cask --no-quarantine himkit/tap/claude-accounts
+```
 
 **By hand:**
 
-1. Download `Claude-Accounts-<version>.zip` from the [latest release](https://github.com/jomonkj/claude-accounts/releases/latest).
+1. Download `Claude-Accounts-<version>.zip` from the [latest release](https://github.com/himkit/claude-accounts/releases/latest).
 2. Unzip it and move **Claude Accounts** to Applications.
 3. The first time, **right-click the app → Open → Open**. The app is not notarized, so a double-click does not open it the first time.
 
 **With one command:**
 
 ```bash
-curl -fsSL https://github.com/jomonkj/claude-accounts/releases/latest/download/install-release.sh | bash
+curl -fsSL https://github.com/himkit/claude-accounts/releases/latest/download/install-release.sh | bash
 ```
 
 To read the script first, open [install-release.sh](scripts/install-release.sh). The install script:
@@ -90,21 +98,21 @@ To read the script first, open [install-release.sh](scripts/install-release.sh).
 1. Downloads the latest release from the public GitHub API and checks its sha256.
 2. Installs the app to `~/Applications`.
 3. Removes the quarantine flag from the app.
-4. Links the CLI commands into `~/.local/bin`.
+4. Links `claude-switch` into `~/.local/bin`.
 5. Adds the login item and opens the app.
 
-**Why the script removes the quarantine flag:** the app is not notarized by Apple. Notarization needs a paid Apple Developer account. Without it, macOS blocks a downloaded app that has the quarantine flag and says that it "cannot be opened". The script removes the flag only from this app, after it checks the sha256 of the download. If you prefer to do it by hand, use the steps above.
+**Why the script removes the quarantine flag:** the app is not notarized by Apple. Notarization needs a paid Apple Developer account. Without it, macOS blocks a downloaded app that has the quarantine flag and says that it "cannot be opened". The script removes the flag only from this app, after it checks the sha256 of the download. The sha256 file comes from the same release, so it catches a corrupted download, not a tampered release: the releases are unsigned. If you prefer to do it by hand, use the steps above.
 
 ## How it stores logins
 
-- **What it saves.** For each account, the app copies the login files of the Claude desktop app: `Cookies`, `Local Storage`, `Session Storage`, `IndexedDB`, `WebStorage`, and two keys from Claude's `config.json` (`oauth:tokenCacheV2`, `lastKnownAccountUuid`).
+- **What it saves.** For each account, the app copies the login files of the Claude desktop app: `Cookies`, `Local Storage`, `Session Storage`, `IndexedDB`, `WebStorage`, and five keys from Claude's `config.json`: `oauth:tokenCacheV2`, `lastKnownAccountUuid`, `oauth:tokenCache`, `oauth:staleSessionLatch`, `lastActiveOrgUuid`. The last three are newer: `oauth:tokenCache` holds the Claude Code token, `oauth:staleSessionLatch` records that the server wants a new sign-in, and `lastActiveOrgUuid` is the organization the account used last. Left in place, they would keep the login of the account from before the switch.
 - **Where.** In `~/Library/Application Support/Claude Account Switcher/profiles/<account>`, one folder per account. Only your macOS user can read these folders.
-- **No decryption.** The app copies the files as they are. It does not read your Keychain and does not decrypt cookies or tokens.
+- **No decryption, except live usage.** The app copies the files as they are and never reads your Keychain, except for live usage (opt-in), which decrypts a copy of the cookies. See [Live usage](#live-usage).
 - **No password.** You sign in to Claude in the Claude app. The app never sees your password.
-- **No network, except updates.** The app connects only to the public GitHub API, one time each day, to check for a new release. It sends no account data.
+- **No network, except updates and, if you turn it on, live usage.** The app connects only to the public GitHub API, at launch and at most once a day, to check for a new release. It sends no account data.
 - **Delete a login.** `claude-switch forget <account>` deletes the saved login of one account. Settings → Accounts → Remove removes the whole account.
 
-**Updates:** the app checks GitHub Releases once a day. When a new version exists, the panel shows **Update**.
+**Updates:** the app checks GitHub Releases at launch, then at most once a day (and when you click **Check now** in Settings). When a new version exists, the panel shows **Update**. With Homebrew: `brew upgrade --cask --no-quarantine himkit/tap/claude-accounts`. The Update button in the panel installs to `~/Applications`, so if you installed with Homebrew, use brew.
 
 **Uninstall:** Settings → About → Uninstall, or `claude-switch uninstall`.
 
@@ -117,27 +125,24 @@ To read the script first, open [install-release.sh](scripts/install-release.sh).
 
 ## CLI
 
-The install links two commands: `claude-accounts` (a table of accounts) and `claude-switch` (the engine; most commands print JSON). `<account>` is a full account ID or its first 8 characters.
+The install links one command, `claude-switch`. `<account>` is a full account ID or its first 8 characters.
 
 | Command | What it does |
 |---|---|
-| `status` | Accounts, saved logins, stopped sessions, settings |
-| `list` | Table of accounts (the same as `claude-accounts`) |
+| `list` | Table of accounts (the default when you give no command) |
 | `switch <account> [--force]` | Quit Claude, save this login, load the other login, open Claude |
-| `add` | Save this login, then open Claude signed out |
-| `save-login <account>` | Save the login if Claude is signed in to that account |
+| `add [--force]` | Save this login, then open Claude signed out |
 | `sync [--dry-run]` | Two-way sync of session lists between "mine" accounts |
-| `mine` / `not-mine <account>` | Mark an account as yours (sync uses only these) |
-| `backup`, `backups`, `restore <name>` | Make, list and restore backups |
-| `label [<account>] <name>` | Name an account |
+| `backup` | Copy all session lists to `~/Backups/claude-sessions` |
+| `backups` | List backups |
+| `restore <name>` | Restore a backup (the current state is backed up first) |
 | `forget <account>` | Delete the saved login of an account |
-| `remove <account>` | Remove an account; its sessions move into the backups |
-| `hide` / `unhide <account>` | Hide an account from the list |
-| `pin` / `unpin <account>`, `order <account>...` | Pin to the top, set the order |
-| `set <key> <value>` | Change a setting |
 | `recover` | Finish or roll back a switch that stopped in the middle |
 | `report` | Debug report with no emails and no account IDs |
-| `uninstall` | Remove the app (in ~/Applications and /Applications), the login item and the CLI links |
+| `uninstall` | Remove the app, the login item and the CLI link (saved logins and backups stay) |
+| `help` | This table |
+
+The app uses more commands that print JSON (`status`, `verify`, `save-login`, `tick`, `usage-cookies`, the update and settings commands); they are not documented for people.
 
 Example:
 
@@ -146,7 +151,7 @@ claude-switch switch aaaa1111
 claude-switch sync --dry-run
 ```
 
-Run `claude-switch help` to see all commands.
+Run `claude-switch help` to see this table.
 
 ## Live usage
 
@@ -165,7 +170,7 @@ The app changes files that the Claude desktop app owns. It is careful with them:
 - **Journal.** A switch writes its progress to `journal.json` before each step: `started → saved → loaded → synced`. If the switch stops in the middle (for example, the Mac loses power), `recover` reads the journal. It rolls back to the last state, or it finishes the switch. The app runs `recover` when it starts. While a journal exists, all other changes are refused.
 - **Last state.** Before every switch, the exact login state goes to `last-state`, so you can restore it.
 - **Backups.** Sync, restore and remove always make a backup first. A daily backup goes to `~/Backups/claude-sessions`.
-- **Sync never deletes.** The newest copy of each session wins. A session that you deleted in one account is not added back. Accounts that are not "mine" are not read and not written.
+- **Sync never deletes.** The newest copy of each session wins. A session that you deleted in one account is not added back. Sync never reads or writes accounts that are not "mine".
 - **Layout check.** Before a switch, the engine checks that the Claude data folder has the layout it knows. If not, it stops and changes nothing.
 - **Private files.** Saved logins are in `~/Library/Application Support/Claude Account Switcher/profiles`, readable only by you (mode 700). Every action is written to `switch.log` in the same folder. `limit-scan.json` in the same folder lets the engine read only the new part of each session transcript. It keeps the usage-limit messages, not the text of your sessions.
 
@@ -173,7 +178,7 @@ Tests check this: `tests/crash_test.sh` stops the engine after each step and che
 
 ### How the login is saved
 
-The Claude desktop app keeps its login under `~/Library/Application Support/Claude`: the `Cookies` database, two keys in `config.json` (`oauth:tokenCacheV2`, `lastKnownAccountUuid`), and its web storage folders. These are encrypted with the key `Claude Safe Storage` in the macOS Keychain. That key is the same for every account, so a saved copy restores the login.
+The Claude desktop app keeps its login under `~/Library/Application Support/Claude`: the `Cookies` database, five keys in `config.json` (`oauth:tokenCacheV2`, `lastKnownAccountUuid`, `oauth:tokenCache`, `oauth:staleSessionLatch`, `lastActiveOrgUuid`), and its web storage folders. These are encrypted with the key `Claude Safe Storage` in the macOS Keychain. That key is the same for every account, so a saved copy restores the login.
 
 ## Limits
 
@@ -217,7 +222,10 @@ Sources/ClaudeAccountsCore/   models, engine client, rules (no UI)
 Sources/ClaudeAccounts/       SwiftUI menu bar app
 tests/                        engine, crash, sync, install and app logic tests
 scripts/                      build, install, screenshots, OCR check
+ARCHITECTURE.md               architecture overview generated from the code knowledge graph
 ```
+
+How the parts fit together: [ARCHITECTURE.md](ARCHITECTURE.md).
 
 **Releases:** the release workflow (`.github/workflows/release.yml`) runs on a tag such as `v1.1.0`. It runs all tests, builds a universal app, zips it, and makes a GitHub Release.
 
