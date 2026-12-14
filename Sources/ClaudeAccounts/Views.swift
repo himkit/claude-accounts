@@ -3,18 +3,28 @@ import AppKit
 import ClaudeAccountsCore
 
 extension Account {
-    var color: Color {
-        let palette: [Color] = [.blue, .purple, .pink, .orange, .teal, .indigo, .green, .mint]
-        return palette[colorIndex % palette.count]
+    /// Fixed 5-hue avatar palette, no violet (A′ knob 1): red/pink, blue,
+    /// orange, teal, green. Hues encode identity; the same account keeps its
+    /// hue on every launch via the stable colorIndex hash.
+    var gradientColors: (Color, Color) {
+        let palettes: [(Color, Color)] = [
+            (Color(red: 1, green: 0.42, blue: 0.42), Color(red: 0.97, green: 0.14, blue: 0.31)),
+            (Color(red: 0.29, green: 0.66, blue: 1), Color(red: 0.04, green: 0.37, blue: 0.89)),
+            (Color(red: 1, green: 0.69, blue: 0.18), Color(red: 1, green: 0.48, blue: 0)),
+            (Color(red: 0.18, green: 0.83, blue: 0.78), Color(red: 0.06, green: 0.60, blue: 0.76)),
+            (Color(red: 0.20, green: 0.78, blue: 0.35), Color(red: 0.05, green: 0.55, blue: 0.22)),
+        ]
+        return palettes[colorIndex % palettes.count]
     }
 }
 
 struct Avatar: View {
     let account: Account
-    var size: CGFloat = 32
+    var size: CGFloat = 28
     var body: some View {
         ZStack {
-            Circle().fill(account.color.gradient)
+            Circle().fill(LinearGradient(colors: [account.gradientColors.0, account.gradientColors.1],
+                                          startPoint: .topLeading, endPoint: .bottomTrailing))
             Text(account.initials).font(.system(size: size * 0.38, weight: .semibold)).foregroundStyle(.white)
         }
         .frame(width: size, height: size)
@@ -27,21 +37,29 @@ struct SectionTitle: View {
     var body: some View {
         Text(text.uppercased())
             .font(.system(size: 10, weight: .semibold)).foregroundStyle(.secondary)
-            .padding(.horizontal, Theme.contentPadding).padding(.top, 12).padding(.bottom, 4)
+            .padding(.horizontal, Theme.contentPadding).padding(.top, Theme.sectionTopPadding).padding(.bottom, Theme.sectionBottomPadding)
     }
 }
 
 struct HoverRow<Content: View>: View {
     var highlight = true
-    /// A light accent tint that marks the row (the active account).
+    /// Marks the active account: a 3pt accent bar on the leading edge (A′ knob 4), no full tint.
     var selected = false
     @ViewBuilder let content: Content
     @State private var hover = false
     var body: some View {
         content
-            .padding(.horizontal, Theme.rowHPadding).padding(.vertical, 8)
+            .padding(.horizontal, Theme.rowHPadding).padding(.vertical, Theme.rowVPadding)
             .background(RoundedRectangle(cornerRadius: Theme.cornerRadius).fill(
-                selected ? Color.accentColor.opacity(0.09) : hover && highlight ? Color.primary.opacity(0.06) : .clear))
+                hover && highlight ? Color.primary.opacity(0.06) : .clear))
+            .overlay(alignment: .leading) {
+                if selected {
+                    RoundedRectangle(cornerRadius: 1.5).fill(Color.accentColor)
+                        .frame(width: Theme.accentBarWidth)
+                        .padding(.vertical, 4)
+                        .transition(Theme.appearTransition)
+                }
+            }
             .contentShape(Rectangle())
             .onHover { hover = $0 }
     }
@@ -50,18 +68,21 @@ struct HoverRow<Content: View>: View {
 struct AccountRow: View {
     @EnvironmentObject var store: Store
     let account: Account
+    var focus: FocusState<String?>.Binding
+
+    static func switchID(_ account: Account) -> String { "switch-\(account.id)" }
 
     var body: some View {
         HoverRow(highlight: !account.current, selected: account.current) {
-            HStack(spacing: 12) {
+            HStack(alignment: .top, spacing: 12) {
                 Avatar(account: account)
                 VStack(alignment: .leading, spacing: 4) {
                     titleLine
-                    if let line = account.detailsLine {
+                    if let line = account.panelSubtitle {
                         Text(line).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail)
                     }
                     let live = store.status?.liveState(for: account.id, cache: store.liveCache)
-                    if let live { LiveUsageView(state: live).padding(.vertical, 1) }
+                    if let live { LiveUsageView(state: live).padding(.top, Theme.barsTopPadding) }
                     Text(account.lastUsedLine)
                         .font(.system(size: 10.5)).foregroundStyle(.tertiary).lineLimit(1)
                         .help("\(account.sessions) sessions")
@@ -77,30 +98,37 @@ struct AccountRow: View {
                     }
                 }
                 Spacer(minLength: 6)
-                trailing
+                VStack(spacing: 0) {
+                    Spacer(minLength: 0)
+                    trailing
+                    Spacer(minLength: 0)
+                }
             }
         }
         .contextMenu { AccountMenu(account: account) }
     }
 
-    /// Name, then small marks: pinned, mine, and a key when the login is saved (time in the help text).
+    /// Display name, then small marks: pinned, the plan chip, MINE. No key glyph:
+    /// Switch proves a saved login, "Sign in to save" proves there is none (A′ knob 3).
     var titleLine: some View {
         HStack(spacing: 6) {
-            Text(account.title).font(.system(size: 13, weight: .semibold)).lineLimit(1).truncationMode(.middle)
+            Text(account.panelTitle).font(.system(size: 13, weight: .semibold)).lineLimit(1).truncationMode(.middle)
             if store.isPinned(account) {
                 Image(systemName: "pin.fill").font(.system(size: 9)).foregroundStyle(.secondary)
-                    .help("Pinned to the top")
+                    .help("Pinned to the top").accessibilityLabel("Pinned to the top")
+            }
+            if let plan = account.details?.plan {
+                Text(plan).font(.system(size: 8.5, weight: .semibold))
+                    .padding(.horizontal, 5).padding(.vertical, 1)
+                    .background(Capsule().fill(Color.primary.opacity(0.08)))
+                    .foregroundStyle(.secondary)
             }
             if account.owned {
                 Text("MINE").font(.system(size: 8.5, weight: .bold))
                     .padding(.horizontal, 4).padding(.vertical, 1)
-                    .background(Capsule().fill(Color.accentColor.opacity(0.18)))
+                    .background(Capsule().fill(Theme.tonalFill))
                     .foregroundStyle(Color.accentColor)
                     .help("Marked as mine: sync includes this account")
-            }
-            if account.savedLogin {
-                Image(systemName: "key.fill").font(.system(size: 9)).foregroundStyle(.green)
-                    .help(account.loginText)
             }
         }
     }
@@ -109,9 +137,22 @@ struct AccountRow: View {
         if account.current {
             Label("Active", systemImage: "checkmark.circle.fill")
                 .font(.system(size: 11, weight: .semibold)).foregroundStyle(.green)
+                .accessibilityLabel("Active account")
         } else if account.savedLogin {
-            Button("Switch") { store.switchTo(account) }
-                .buttonStyle(.borderedProminent).controlSize(.small).disabled(store.busy != nil)
+            // One primary action (A′ knob 2): filled only on the emphasized row, tonal elsewhere.
+            if store.emphasizedSwitchID == account.id {
+                Button("Switch") { store.switchTo(account) }
+                    .buttonStyle(.borderedProminent).controlSize(.small).disabled(store.busy != nil)
+                    .focused(focus, equals: Self.switchID(account))
+            } else {
+                Button("Switch") { store.switchTo(account) }
+                    .buttonStyle(.plain).controlSize(.small).disabled(store.busy != nil)
+                    .font(.system(size: 11, weight: .semibold))
+                    .padding(.horizontal, 10).padding(.vertical, 4)
+                    .background(RoundedRectangle(cornerRadius: 6).fill(Theme.tonalFill))
+                    .foregroundStyle(Color.accentColor)
+                    .focused(focus, equals: Self.switchID(account))
+            }
         } else if account.needsSignInToSave {
             Button("Sign in to save") { store.signInToSave(account) }
                 .controlSize(.small).disabled(store.busy != nil)
@@ -130,14 +171,15 @@ struct LiveUsageToggle: View {
         Button {
             store.set("liveUsage", !on)
         } label: {
-            Label("Usage", systemImage: on ? "chart.bar.fill" : "chart.bar")
+            Label("Live usage", systemImage: on ? "chart.bar.fill" : "chart.bar")
                 .font(.system(size: 10, weight: .semibold))
                 .padding(.horizontal, 8).padding(.vertical, 4)
-                .background(Capsule().fill(on ? Color.accentColor.opacity(0.18) : Color.primary.opacity(0.07)))
+                .background(Capsule().fill(Theme.tonalFill))
                 .foregroundStyle(on ? Color.accentColor : Color.secondary)
         }
         .buttonStyle(.plain)
         .disabled(store.busy != nil)
+        .accessibilityLabel("Live usage from claude.ai")
         .help(on ? "Live usage from claude.ai is on. Click to turn it off."
                  : "Show the 5-hour and weekly usage of each account, live from claude.ai. The app sends one request to claude.ai for each account, with that account's own saved login. macOS asks one time for the \"Claude Safe Storage\" key.")
     }
@@ -155,14 +197,14 @@ struct LiveUsageView: View {
     var body: some View {
         switch state {
         case .bars(let bars, let lastRead, let reason):
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: Theme.barsSpacing) {
                 ForEach(bars, id: \.label) { UsageBarView(bar: $0) }
                 // Reset times only for high and critical bars, where they matter; on one line, so
                 // every bar keeps its full width and the percents line up down the panel.
                 let resets = bars.filter(\.showsReset).map { "\($0.label) \($0.resetText ?? "")" }
                 if !resets.isEmpty {
                     Label("Resets " + resets.joined(separator: " · "), systemImage: "clock")
-                        .font(.system(size: 10.5)).foregroundStyle(.orange).lineLimit(1).truncationMode(.tail)
+                        .font(.system(size: 10.5)).foregroundStyle(.orange).lineLimit(2).truncationMode(.tail)
                 }
                 if let lastRead {
                     Label(lastRead, systemImage: "exclamationmark.circle")
@@ -186,12 +228,18 @@ struct LiveUsageView: View {
 struct UsageBarView: View {
     let bar: UsageBar
 
-    var color: Color {
-        switch bar.level {
-        case .normal: .accentColor
-        case .high: .orange
-        case .critical: .red
+    var color: Color { Theme.barColor(for: bar.level) }
+
+    /// VoiceOver: "5-hour limit, 93 percent, resets 9:07 PM".
+    var spokenLabel: String {
+        let what: String
+        switch bar.label {
+        case "5h": what = "5-hour limit"
+        case "Week": what = "Weekly limit"
+        default: what = bar.label
         }
+        return "\(what), \(Int(bar.percent.rounded())) percent"
+            + (bar.resetText.map { ", resets \($0)" } ?? "")
     }
 
     var body: some View {
@@ -202,7 +250,9 @@ struct UsageBarView: View {
             GeometryReader { g in
                 ZStack(alignment: .leading) {
                     Capsule().fill(Color.primary.opacity(0.12))
-                    Capsule().fill(color).frame(width: max(g.size.width * bar.fraction, bar.fraction > 0 ? 4 : 0))
+                    Capsule().fill(color)
+                        .frame(width: max(g.size.width * bar.fraction, bar.fraction > 0 ? 4 : 0))
+                        .animation(Theme.barAnimation, value: bar.fraction)
                 }
             }
             .frame(height: Theme.barHeight)
@@ -212,6 +262,8 @@ struct UsageBarView: View {
                 .frame(width: Theme.barValueWidth, alignment: .trailing)
         }
         .frame(maxWidth: .infinity)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(spokenLabel)
     }
 }
 
@@ -242,6 +294,7 @@ struct AccountMenu: View {
 struct PausedRow: View {
     @EnvironmentObject var store: Store
     let session: PausedSession
+    var focus: FocusState<String?>.Binding
 
     var body: some View {
         HoverRow {
@@ -254,8 +307,9 @@ struct PausedRow: View {
                     }
                 }
                 Spacer(minLength: 6)
-                Button("Open") { store.open(session) }.controlSize(.small)
+                Button("Open session") { store.open(session) }.controlSize(.small)
                     .help("Open this session in Claude, then type: continue")
+                    .focused(focus, equals: "paused-open")
             }
         }
     }
@@ -334,6 +388,32 @@ struct WhatsNewCard: View {
 
 struct MenuView: View {
     @EnvironmentObject var store: Store
+    /// Keyboard navigation (↑/↓ between Switch buttons and Open session, Enter, Esc).
+    @FocusState private var keyFocus: String?
+    @State private var keyMonitor: Any?
+
+    var focusOrder: [String] {
+        store.visibleAccounts.map(AccountRow.switchID) + (store.status?.paused.isEmpty == false ? ["paused-open"] : [])
+    }
+
+    func moveFocus(_ delta: Int) {
+        let order = focusOrder
+        guard !order.isEmpty else { return }
+        if let cur = keyFocus, let i = order.firstIndex(of: cur) {
+            keyFocus = order[(i + delta + order.count) % order.count]
+        } else {
+            keyFocus = delta > 0 ? order.first : order.last
+        }
+    }
+
+    func activateFocused() {
+        guard let id = keyFocus else { return }
+        if id == "paused-open" {
+            if let s = store.status?.paused.first { store.open(s) }
+        } else if let a = store.visibleAccounts.first(where: { AccountRow.switchID($0) == id }) {
+            store.switchTo(a)
+        }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -363,7 +443,7 @@ struct MenuView: View {
                         LiveUsageToggle().padding(.trailing, Theme.contentPadding)
                     }
                     VStack(spacing: 1) {
-                        ForEach(store.visibleAccounts) { AccountRow(account: $0) }
+                        ForEach(store.visibleAccounts) { AccountRow(account: $0, focus: $keyFocus) }
                     }.padding(.horizontal, Theme.rowHPadding)
                     if store.hiddenCount > 0 {
                         Button(store.showHidden ? "Hide \(store.hiddenCount) hidden accounts" : "Show \(store.hiddenCount) hidden accounts") {
@@ -373,9 +453,9 @@ struct MenuView: View {
                     }
                     if let paused = store.status?.paused, !paused.isEmpty {
                         SectionTitle(text: "Stopped on usage limit")
-                        VStack(spacing: 1) { ForEach(paused) { PausedRow(session: $0) } }.padding(.horizontal, Theme.rowHPadding)
+                        VStack(spacing: 1) { ForEach(paused) { PausedRow(session: $0, focus: $keyFocus) } }.padding(.horizontal, Theme.rowHPadding)
                         if store.status?.canSwitchElsewhere == true {
-                            Text("Switch to another account to continue now, then open the session and type \"continue\".")
+                            Text("Switch accounts to keep going, then type “continue”.")
                                 .font(.system(size: 10)).foregroundStyle(.secondary).padding(.horizontal, 16).padding(.top, 2)
                         }
                     }
@@ -396,11 +476,28 @@ struct MenuView: View {
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in
             Task { await store.refresh() }
         }
+        .onAppear {
+            keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+                guard store.panelWindow?.isKeyWindow == true else { return event }
+                switch event.keyCode {
+                case 126: moveFocus(-1); return nil // Up
+                case 125: moveFocus(1); return nil  // Down
+                case 36: // Enter: only swallow when acting on our own focus
+                    if keyFocus != nil { activateFocused(); return nil }
+                    return event
+                case 53: store.panelWindow?.orderOut(nil); return nil // Esc
+                default: return event
+                }
+            }
+        }
+        .onDisappear {
+            if let m = keyMonitor { NSEvent.removeMonitor(m); keyMonitor = nil }
+        }
     }
 
     var header: some View {
         HStack(spacing: 12) {
-            if let c = store.current { Avatar(account: c, size: 30) }
+            if let c = store.current { Avatar(account: c, size: 28) }
             else { Image(systemName: "person.crop.circle.badge.questionmark").font(.system(size: 24)).foregroundStyle(.secondary) }
             VStack(alignment: .leading, spacing: 1) {
                 Text(store.current?.title ?? "Not signed in").font(.system(size: 13, weight: .semibold)).lineLimit(1)
@@ -410,10 +507,10 @@ struct MenuView: View {
             if store.busy != nil { ProgressView().controlSize(.small) }
             else {
                 Button { Task { await store.refresh() } } label: { Image(systemName: "arrow.clockwise") }
-                    .buttonStyle(.borderless).help("Refresh")
+                    .buttonStyle(.borderless).help("Refresh").accessibilityLabel("Refresh")
             }
         }
-        .padding(.horizontal, Theme.contentPadding).padding(.vertical, 12)
+        .padding(.horizontal, Theme.contentPadding).padding(.vertical, Theme.headerVPadding)
     }
 
     var headerSubtitle: String {
@@ -433,7 +530,7 @@ struct MenuView: View {
             .menuStyle(.borderlessButton).fixedSize()
         }
         .controlSize(.small).disabled(store.busy != nil)
-        .padding(.horizontal, Theme.contentPadding).padding(.vertical, 8)
+        .padding(.horizontal, Theme.contentPadding).padding(.top, 8).padding(.bottom, Theme.actionsBottomPadding)
     }
 
     var footer: some View {
@@ -446,7 +543,7 @@ struct MenuView: View {
             Button("Quit") { NSApp.terminate(nil) }.keyboardShortcut("q")
         }
         .buttonStyle(.borderless).font(.system(size: 11))
-        .padding(.horizontal, Theme.contentPadding).padding(.vertical, 8)
+        .padding(.horizontal, Theme.contentPadding).padding(.vertical, Theme.footerVPadding)
     }
 }
 

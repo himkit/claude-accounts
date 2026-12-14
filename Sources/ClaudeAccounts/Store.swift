@@ -193,6 +193,28 @@ final class Store: ObservableObject {
     var menuBarBadge: Int { notifier.allowed ? 0 : (status?.paused.count ?? 0) }
     var wrongAccountHint: String? { status?.wrongAccountHint }
 
+    /// Highest live usage percent of one account, nil when it has no bars.
+    func maxUsage(of account: Account) -> Double? {
+        guard let state = status?.liveState(for: account.id, cache: liveCache) else { return nil }
+        if case .bars(let bars, _, _) = state { return bars.map(\.percent).max() }
+        return nil
+    }
+
+    /// The one row that gets the filled Switch (A′ knob 2: one primary action):
+    /// the non-active saved-login account with the lowest max usage — but only
+    /// while the active account is hot (max ≥ 70%) or is the one stopped on the
+    /// usage limit. Otherwise nil and every Switch stays tonal.
+    var emphasizedSwitchID: Account.ID? {
+        guard let s = status else { return nil }
+        let activeMax = s.currentAccount.flatMap { maxUsage(of: $0) } ?? 0
+        let stoppedIDs = Set(s.paused.map(\.account))
+        let stoppedActive = s.currentAccount.map { stoppedIDs.contains($0.id) } ?? false
+        guard activeMax >= 70 || stoppedActive else { return nil }
+        return visibleAccounts.filter { !$0.current && $0.savedLogin }
+            .compactMap { a in maxUsage(of: a).map { ($0, a.id) } }
+            .min(by: { $0.0 < $1.0 })?.1
+    }
+
     // MARK: actions
 
     func switchTo(_ a: Account) {

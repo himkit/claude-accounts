@@ -37,6 +37,16 @@ public struct Account: Identifiable, Decodable, Equatable, Sendable {
         return l.windowName + " · " + f.localizedString(for: Date(timeIntervalSince1970: l.hitAt), relativeTo: now)
     }
 
+    /// A′ panel line 1: the display name when the engine knows it, else the title (email).
+    public var panelTitle: String { details?.displayName ?? title }
+    /// A′ panel line 2: email · organization, omitting what's missing or already in line 1.
+    /// Nil when nothing is left to show (recency then comes from `lastUsedLine`).
+    public var panelSubtitle: String? {
+        let email = details?.email.flatMap { panelTitle.contains($0) ? nil : $0 }
+        let parts = [email, details?.orgName].compactMap { $0 }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
     /// Panel line: plan, organization, then email (when the title does not already have it), only
     /// the fields that are known. The email goes last, so a long line cuts the email, not the plan.
     /// Nil when none is known.
