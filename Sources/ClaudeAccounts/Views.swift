@@ -127,7 +127,8 @@ struct AccountRow: View {
                 Text("MINE").font(.system(size: 8.5, weight: .bold))
                     .padding(.horizontal, 4).padding(.vertical, 1)
                     .background(Capsule().fill(Theme.tonalFill))
-                    .foregroundStyle(Color.accentColor)
+                    .overlay { Capsule().stroke(Theme.tonalBorder, lineWidth: 1) }
+                    .foregroundStyle(Theme.tonalText)
                     .help("Marked as mine: sync includes this account")
             }
         }
@@ -150,7 +151,7 @@ struct AccountRow: View {
                         .padding(.horizontal, 10).padding(.vertical, 4)
                 }
                     .buttonStyle(Theme.TonalButtonStyle(hoverID: "switch", capsule: false)).disabled(store.busy != nil)
-                    .foregroundStyle(Color.accentColor)
+                    .foregroundStyle(Theme.tonalText)
                     .focused(focus, equals: Self.switchID(account))
             }
         } else if account.needsSignInToSave {
@@ -176,7 +177,7 @@ struct LiveUsageToggle: View {
                 .padding(.horizontal, 8).padding(.vertical, 4)
                 // Off state uses primary text (not secondary): it is a working
                 // control, not a disabled one.
-                .foregroundStyle(on ? Color.accentColor : Color.primary)
+                .foregroundStyle(on ? Theme.tonalText : Color.primary)
         }
         .buttonStyle(Theme.TonalButtonStyle(hoverID: "live"))
         .disabled(store.busy != nil)

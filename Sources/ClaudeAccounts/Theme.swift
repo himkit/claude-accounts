@@ -43,13 +43,41 @@ enum Theme {
     static let quietBarFill = dynamic(
         NSColor(srgbRed: 0.68, green: 0.68, blue: 0.70, alpha: 1),
         NSColor(srgbRed: 0.43, green: 0.43, blue: 0.45, alpha: 1))
-    /// Tonal control fill (tonal Switch, MINE chip, Live usage pill): accent at 15%,
-    /// exactly the --chip-bg / tonal treatment from the A′ prototype.
-    static let tonalFill = Color.accentColor.opacity(0.15)
-    /// Tonal fill with the pointer over the control: accent at 25%.
-    static let tonalHoverFill = Color.accentColor.opacity(0.25)
-    /// Tonal fill while the control is pressed: accent at 32%.
-    static let tonalPressedFill = Color.accentColor.opacity(0.32)
+    /// Tonal control fill (tonal Switch, MINE chip, Live usage pill). The A′
+    /// prototype used accent at 15%, which dissolved into the grey panel
+    /// (1.2:1); 22% plus the 1pt edge below makes the shape read without
+    /// turning the controls into filled buttons.
+    static let tonalFill = Color.accentColor.opacity(0.22)
+    /// Tonal fill with the pointer over the control: accent at 32%.
+    static let tonalHoverFill = Color.accentColor.opacity(0.32)
+    /// Tonal fill while the control is pressed: accent at 40%.
+    static let tonalPressedFill = Color.accentColor.opacity(0.40)
+    /// 1pt accent-tinted edge of the tonal controls (45%), brighter on hover
+    /// (65%) and pressed (80%).
+    static let tonalBorder = Color.accentColor.opacity(0.45)
+    static let tonalBorderHover = Color.accentColor.opacity(0.65)
+    static let tonalBorderPressed = Color.accentColor.opacity(0.80)
+    /// Text on tonal fills: the accent shifted toward black in light mode and
+    /// toward white in dark mode, so 10–11pt semibold text reads on the fill
+    /// (the plain accent gave 2.8:1). Derived from the accent, so it follows
+    /// the user's highlight colour.
+    static let tonalText = accentShifted(lightTowardBlack: 0.30, darkTowardWhite: 0.40)
+    /// The system accent blended toward black (light mode) or white (dark mode).
+    private static func accentShifted(lightTowardBlack: CGFloat, darkTowardWhite: CGFloat) -> Color {
+        Color(nsColor: NSColor(name: nil, dynamicProvider: { ap in
+            let dark = ap.name == .darkAqua
+            var base = NSColor.controlAccentColor
+            ap.performAsCurrentDrawingAppearance {
+                base = NSColor.controlAccentColor.usingColorSpace(.sRGB) ?? base
+            }
+            var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+            base.getRed(&r, green: &g, blue: &b, alpha: &a)
+            let target: CGFloat = dark ? 1 : 0
+            let f = dark ? darkTowardWhite : lightTowardBlack
+            return NSColor(srgbRed: r + (target - r) * f, green: g + (target - g) * f,
+                           blue: b + (target - b) * f, alpha: 1)
+        }))
+    }
     /// Quiet hover wash for rows, text buttons and icon buttons: neutral, so a
     /// control inside a hovered row still stands out against the row highlight.
     static let quietHoverFill = Color.primary.opacity(0.08)
@@ -227,6 +255,14 @@ extension Theme {
                     .background {
                         if capsule { Capsule().fill(fill) }
                         else { RoundedRectangle(cornerRadius: Theme.actionRadius).fill(fill) }
+                    }
+                    .overlay {
+                        // 1pt accent edge: the fill alone dissolved into the grey panel.
+                        let edge = hover
+                            ? (configuration.isPressed ? Theme.tonalBorderPressed : Theme.tonalBorderHover)
+                            : Theme.tonalBorder
+                        if capsule { Capsule().stroke(edge, lineWidth: 1) }
+                        else { RoundedRectangle(cornerRadius: Theme.actionRadius).stroke(edge, lineWidth: 1) }
                     }
                     .opacity(isEnabled ? 1 : 0.45)
                     .onHover { hovering = $0 }
