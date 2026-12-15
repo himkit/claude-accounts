@@ -235,7 +235,7 @@ extension Theme {
     /// Quiet action button: Add account, Sync now, Open session, Update,
     /// "Sign in to save" and similar small panel buttons. Rests as a quiet
     /// bordered button; on hover the fill washes and the border brightens, and
-    /// pressed deepens the fill. Same metrics as `BackupsLabel` below, so the
+    /// pressed deepens the fill. The Backups menu uses the same style, so the
     /// three actions-row controls read as one group.
     struct QuietActionButtonStyle: ButtonStyle {
         let hoverID: String
@@ -270,35 +270,5 @@ extension Theme {
                     .animation(Theme.hoverAnimation, value: configuration.isPressed)
             }
         }
-    }
-}
-
-/// Label of the Backups menu in the actions row. A `Menu` cannot use a
-/// `ButtonStyle`, so this mirrors `Theme.QuietActionButtonStyle` with the same
-/// metrics, fills and hover ID scheme — the three actions read as one group.
-struct BackupsLabel: View {
-    static let hoverID = "action-backups"
-    let title: String
-    let systemImage: String
-    @State private var hovering = false
-    @Environment(\.isEnabled) private var isEnabled
-
-    var body: some View {
-        let hover = themeHoverNow(hovering, id: Self.hoverID, enabled: isEnabled)
-        Label(title, systemImage: systemImage)
-            .font(.system(size: 11))
-            .padding(.horizontal, Theme.actionHPadding)
-            .padding(.vertical, Theme.actionVPadding)
-            .background {
-                RoundedRectangle(cornerRadius: Theme.actionRadius)
-                    .fill(hover ? Theme.quietHoverFill : .clear)
-            }
-            .overlay {
-                RoundedRectangle(cornerRadius: Theme.actionRadius)
-                    .stroke(hover ? Theme.quietBorderHover : Theme.quietBorder, lineWidth: 1)
-            }
-            .opacity(isEnabled ? 1 : 0.45)
-            .onHover { hovering = $0 }
-            .animation(Theme.hoverAnimation, value: hover)
     }
 }

@@ -531,10 +531,11 @@ struct MenuView: View {
             Menu {
                 Button("Back up now") { store.backup() }
                 Button("Restore a backup…") { store.restoreBackup() }
-            } label: {
-                BackupsLabel(title: "Backups", systemImage: "externaldrive")
-            }
-            .menuStyle(.borderlessButton).fixedSize()
+            } label: { Label("Backups", systemImage: "externaldrive") }
+            // `.borderlessButton` draws the label natively and drops its styling (no
+            // border, no hover); `.button` renders it through the shared style.
+            .menuStyle(.button)
+            .buttonStyle(Theme.QuietActionButtonStyle(hoverID: "action-backups"))
         }
         .disabled(store.busy != nil)
         .padding(.horizontal, Theme.contentPadding).padding(.top, 8).padding(.bottom, Theme.actionsBottomPadding)
