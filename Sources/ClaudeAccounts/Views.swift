@@ -167,7 +167,7 @@ struct LiveUsageToggle: View {
     @EnvironmentObject var store: Store
 
     var body: some View {
-        let on = store.status?.settings.liveUsageOn ?? false
+        let on = !Theme.renderLiveOff && (store.status?.settings.liveUsageOn ?? false)
         Button {
             store.set("liveUsage", !on)
         } label: {

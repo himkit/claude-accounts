@@ -93,6 +93,10 @@ enum Theme {
         }
         return []
     }()
+    /// Render-only: `--live-off` renders the Live usage pill and rows as when the
+    /// setting is off (the demo engine always reports it on). Never set in a
+    /// normal run; `scripts/screenshots.sh` never passes it.
+    static let renderLiveOff = CommandLine.arguments.contains("--live-off")
 
     // MARK: Layer 3 · component — what views read
 
