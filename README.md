@@ -160,9 +160,27 @@ Run `claude-switch help` to see this table.
 Live usage is **off** until you turn it on. When it is on:
 
 - **What is sent:** one request to claude.ai for each account with a saved login (`GET /api/organizations/<org>/usage`), with that account's own cookies. Nothing else, and to nowhere else. It reads every 10 minutes, and when you open the panel if the last read is 2 minutes old or more.
-- **The Keychain dialog:** the saved cookies are encrypted with the "Claude Safe Storage" key, the same key the Claude app uses. macOS asks you one time to allow Claude Accounts to use it. The app is not notarized, so macOS can ask again after an update. Never allow `/usr/bin/security` with "Always Allow": that would let any program read the key.
+- **The Keychain dialog:** the saved cookies are encrypted with the "Claude Safe Storage" key, the same key the Claude app uses. macOS asks you to allow it; see [The Keychain password dialog](#the-keychain-password-dialog) for what it is and what to enter.
 - **What is kept:** the key stays in memory until the app quits. The engine decrypts a copy of each cookie file and gives the cookies only to the app, through a pipe. They are never written to disk. The app keeps the last good usage (percents, reset times, the read time) in its preferences, so a failed read still shows the last value with its age.
 - **The risk:** the usage request is not a public interface. claude.ai can change it at any time. Then the panel shows "Usage unavailable" until the app is updated. The test and the design are in [docs/usage-live.md](docs/usage-live.md).
+
+### The Keychain password dialog
+
+When live usage reads the cookies for the first time, macOS shows this dialog (it comes from macOS, not from the app):
+
+> **Claude Accounts** wants to use your confidential information stored in "Claude Safe Storage" in your keychain.
+> To allow this, enter your "login" keychain password.
+>
+> `________________` &nbsp; Always Allow &nbsp; Deny &nbsp; Allow
+
+What it means:
+
+- **Why it asks:** Claude locks its saved cookies with a key, and keeps that key in the Keychain under the name "Claude Safe Storage". Live usage needs the key to read a copy of the cookies for the usage numbers. macOS never hands a key of one app to another app without your OK, and this dialog is that OK.
+- **What to type:** the password of your Mac (the one you type when you unlock it or install an app). Not your Claude password. The app never sees either: macOS takes the password, checks it and closes the dialog by itself.
+- **Which button:** **Allow** lets the app read the key this time. **Always Allow** lets *Claude Accounts* read it without asking again, because macOS ties the permission to this app. Both are fine. The app asks for the key once per launch, so with **Allow** you see the dialog again the next time the app starts.
+- **Deny** is fine too. Nothing else needs the key: switching accounts works as before. The usage bars stay away, Settings → Accounts shows the reason, and macOS asks again at the next read (every 10 minutes, or when you open the panel) until you allow it or turn live usage off.
+- **It comes back after an update.** The app is not notarized, so macOS sees each new version as a new app and asks again.
+- **The one thing not to do:** if a dialog like this ever names `/usr/bin/security` instead of Claude Accounts, do not click "Always Allow". That tool has no identity, so every program on the Mac could then read the key without asking. This app never uses that tool.
 
 ## Safety design
 
