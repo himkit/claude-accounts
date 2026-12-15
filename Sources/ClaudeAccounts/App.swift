@@ -9,7 +9,18 @@ struct ClaudeAccountsApp: App {
     init() {
         let args = CommandLine.arguments
         // Debug renders: --render <png> [dark] | --render-settings <tab> <png> | --render-sync <png> | --render-welcome <page> <png>
+        // --render-hover <ids> <png> [dark] [--live-off]: panel with forced hover for the named controls
+        // (a real pointer hover cannot be captured by `screencapture`); --live-off renders Live usage off
+        // (Theme.renderLiveOff: the pill, and no bars). The demo engine always reports the setting on.
         let dark = args.contains("dark")
+        if let i = args.firstIndex(of: "--render-hover"), i + 2 < args.count {
+            let path = args[i + 2]
+            Task { @MainActor in
+                let store = Store(startTimer: false)
+                await store.refresh(); await store.refreshLiveUsage()
+                await renderSnapshot(MenuView().environmentObject(store), path, dark: dark); exit(0)
+            }
+        }
         if let i = args.firstIndex(of: "--render"), i + 1 < args.count {
             let path = args[i + 1]
             Task { @MainActor in
@@ -21,8 +32,7 @@ struct ClaudeAccountsApp: App {
             let tab = args[i + 1], path = args[i + 2]
             Task { @MainActor in
                 let store = Store(startTimer: false); await store.refresh(); await store.loadBackups(); await store.refreshLiveUsage()
-                // The tab bar (a glass effect) does not draw offscreen in dark mode, so the PNG starts below it.
-                await renderSnapshot(SettingsView(tab: tab).environmentObject(store).padding(.top, -24), path, dark: dark); exit(0)
+                await renderSnapshot(SettingsView(tab: tab).environmentObject(store), path, dark: dark); exit(0)
             }
         }
         if let i = args.firstIndex(of: "--render-sync"), i + 1 < args.count {

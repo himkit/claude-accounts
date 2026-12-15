@@ -87,6 +87,7 @@ final class Store: ObservableObject {
         let now = Date().timeIntervalSince1970
         if RenderMode.isOn() {  // demo renders: the demo engine's cache entries, never the Keychain
             struct Demo: Decodable { let accounts: [String: CachedUsage] }
+            guard !Theme.renderLiveOff else { liveCache = [:]; return }  // off means no bars, like the real app
             let r = await engine.run(["usage-demo"])
             liveCache = (try? JSONDecoder().decode(Demo.self, from: Data(r.output.utf8)))?.accounts ?? [:]
             return
