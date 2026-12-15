@@ -9,7 +9,29 @@ struct ClaudeAccountsApp: App {
     init() {
         let args = CommandLine.arguments
         // Debug renders: --render <png> [dark] | --render-settings <tab> <png> | --render-sync <png> | --render-welcome <page> <png>
+        // --render-hover <ids> <png> [dark] [--live-off]: panel with forced hover for the named controls
+        // (a real pointer hover cannot be captured by `screencapture`); --live-off shows the Live pill off.
         let dark = args.contains("dark")
+        if let i = args.firstIndex(of: "--render-hover"), i + 2 < args.count {
+            let path = args[i + 2]
+            let liveOff = args.contains("--live-off")
+            Task { @MainActor in
+                let store = Store(startTimer: false)
+                if liveOff {
+                    // Demo engine always reports liveUsage on; flip it in the raw
+                    // output (render only) so the pill renders its off state.
+                    let r = await store.run(["status"])
+                    let flipped = r.output.replacingOccurrences(of: "\"liveUsage\": true", with: "\"liveUsage\": false")
+                    if let s = try? JSONDecoder().decode(Status.self, from: Data(flipped.utf8)) { store.status = s }
+                    else { await store.refresh() }
+                    await store.refreshLiveUsage()
+                    store.liveCache = [:]  // off means no cached bars, like the real app
+                } else {
+                    await store.refresh(); await store.refreshLiveUsage()
+                }
+                await renderSnapshot(MenuView().environmentObject(store), path, dark: dark); exit(0)
+            }
+        }
         if let i = args.firstIndex(of: "--render"), i + 1 < args.count {
             let path = args[i + 1]
             Task { @MainActor in

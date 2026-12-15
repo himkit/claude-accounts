@@ -145,17 +145,17 @@ struct AccountRow: View {
                     .buttonStyle(.borderedProminent).controlSize(.small).disabled(store.busy != nil)
                     .focused(focus, equals: Self.switchID(account))
             } else {
-                Button("Switch") { store.switchTo(account) }
-                    .buttonStyle(.plain).controlSize(.small).disabled(store.busy != nil)
-                    .font(.system(size: 11, weight: .semibold))
-                    .padding(.horizontal, 10).padding(.vertical, 4)
-                    .background(RoundedRectangle(cornerRadius: 6).fill(Theme.tonalFill))
+                Button { store.switchTo(account) } label: {
+                    Text("Switch").font(.system(size: 11, weight: .semibold))
+                        .padding(.horizontal, 10).padding(.vertical, 4)
+                }
+                    .buttonStyle(Theme.TonalButtonStyle(hoverID: "switch", capsule: false)).disabled(store.busy != nil)
                     .foregroundStyle(Color.accentColor)
                     .focused(focus, equals: Self.switchID(account))
             }
         } else if account.needsSignInToSave {
             Button("Sign in to save") { store.signInToSave(account) }
-                .controlSize(.small).disabled(store.busy != nil)
+                .buttonStyle(Theme.QuietActionButtonStyle(hoverID: "sign-in")).disabled(store.busy != nil)
                 .help("Sign in to this account in Claude one time. The app saves the login. After that, one click switches to it.")
         }
     }
@@ -174,10 +174,11 @@ struct LiveUsageToggle: View {
             Label("Live usage", systemImage: on ? "chart.bar.fill" : "chart.bar")
                 .font(.system(size: 10, weight: .semibold))
                 .padding(.horizontal, 8).padding(.vertical, 4)
-                .background(Capsule().fill(Theme.tonalFill))
-                .foregroundStyle(on ? Color.accentColor : Color.secondary)
+                // Off state uses primary text (not secondary): it is a working
+                // control, not a disabled one.
+                .foregroundStyle(on ? Color.accentColor : Color.primary)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(Theme.TonalButtonStyle(hoverID: "live"))
         .disabled(store.busy != nil)
         .accessibilityLabel("Live usage from claude.ai")
         .help(on ? "Live usage from claude.ai is on. Click to turn it off."
@@ -307,7 +308,7 @@ struct PausedRow: View {
                     }
                 }
                 Spacer(minLength: 6)
-                Button("Open session") { store.open(session) }.controlSize(.small)
+                Button("Open session") { store.open(session) }.buttonStyle(Theme.QuietActionButtonStyle(hoverID: "open-session"))
                     .help("Open this session in Claude, then type: continue")
                     .focused(focus, equals: "paused-open")
             }
@@ -336,7 +337,7 @@ struct BannerView: View {
             Text(text).font(.system(size: 11)).fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 4)
             Button(action: close) { Image(systemName: "xmark").font(.system(size: 9, weight: .bold)) }
-                .buttonStyle(.borderless).foregroundStyle(.secondary)
+                .buttonStyle(Theme.QuietIconButtonStyle(hoverID: "banner-close")).foregroundStyle(.secondary)
         }
         .padding(Theme.cardPadding)
         .background(RoundedRectangle(cornerRadius: Theme.cornerRadius).fill(tint.opacity(0.12)))
@@ -356,7 +357,8 @@ struct StarRequestCard: View {
             }
             HStack(spacing: 8) {
                 Spacer()
-                Button("No thanks") { store.answerStarRequest(star: false) }.controlSize(.small)
+                Button("No thanks") { store.answerStarRequest(star: false) }
+                    .buttonStyle(Theme.QuietActionButtonStyle(hoverID: "no-thanks"))
                 Button { store.answerStarRequest(star: true) } label: { Label("Star on GitHub", systemImage: "star") }
                     .buttonStyle(.borderedProminent).controlSize(.small)
             }
@@ -378,7 +380,7 @@ struct WhatsNewCard: View {
             Button("What's new") { store.closeWhatsNew(open: true) }.buttonStyle(.link).font(.system(size: 11))
             Spacer(minLength: 4)
             Button { store.closeWhatsNew(open: false) } label: { Image(systemName: "xmark").font(.system(size: 9, weight: .bold)) }
-                .buttonStyle(.borderless).foregroundStyle(.secondary)
+                .buttonStyle(Theme.QuietIconButtonStyle(hoverID: "card-close")).foregroundStyle(.secondary)
         }
         .padding(Theme.cardPadding)
         .background(RoundedRectangle(cornerRadius: Theme.cornerRadius).fill(Color.accentColor.opacity(0.1)))
@@ -427,7 +429,8 @@ struct MenuView: View {
                     Image(systemName: "arrow.down.circle.fill").foregroundStyle(.blue)
                     Text("Version \(tag) is available.").font(.system(size: 11))
                     Spacer()
-                    Button("Update") { store.installUpdate() }.controlSize(.small).disabled(store.busy != nil)
+                    Button("Update") { store.installUpdate() }
+                    .buttonStyle(Theme.QuietActionButtonStyle(hoverID: "update")).disabled(store.busy != nil)
                 }
                 .padding(Theme.cardPadding)
                 .background(RoundedRectangle(cornerRadius: Theme.cornerRadius).fill(Color.blue.opacity(0.1)))
@@ -449,7 +452,7 @@ struct MenuView: View {
                         Button(store.showHidden ? "Hide \(store.hiddenCount) hidden accounts" : "Show \(store.hiddenCount) hidden accounts") {
                             store.showHidden.toggle()
                         }
-                        .buttonStyle(.borderless).font(.system(size: 11)).padding(.horizontal, 16).padding(.vertical, 4)
+                        .buttonStyle(Theme.QuietTextButtonStyle(hoverID: "show-hidden")).font(.system(size: 11)).padding(.horizontal, 16).padding(.vertical, 4)
                     }
                     if let paused = store.status?.paused, !paused.isEmpty {
                         SectionTitle(text: "Stopped on usage limit")
@@ -507,7 +510,7 @@ struct MenuView: View {
             if store.busy != nil { ProgressView().controlSize(.small) }
             else {
                 Button { Task { await store.refresh() } } label: { Image(systemName: "arrow.clockwise") }
-                    .buttonStyle(.borderless).help("Refresh").accessibilityLabel("Refresh")
+                    .buttonStyle(Theme.QuietIconButtonStyle(hoverID: "refresh")).help("Refresh").accessibilityLabel("Refresh")
             }
         }
         .padding(.horizontal, Theme.contentPadding).padding(.vertical, Theme.headerVPadding)
@@ -522,14 +525,18 @@ struct MenuView: View {
     var actions: some View {
         HStack(spacing: 8) {
             Button { store.addAccount() } label: { Label("Add account", systemImage: "person.badge.plus") }
+                .buttonStyle(Theme.QuietActionButtonStyle(hoverID: "action-add"))
             Button { store.syncNow() } label: { Label("Sync now", systemImage: "arrow.triangle.2.circlepath") }
+                .buttonStyle(Theme.QuietActionButtonStyle(hoverID: "action-sync"))
             Menu {
                 Button("Back up now") { store.backup() }
                 Button("Restore a backup…") { store.restoreBackup() }
-            } label: { Label("Backups", systemImage: "externaldrive") }
+            } label: {
+                BackupsLabel(title: "Backups", systemImage: "externaldrive")
+            }
             .menuStyle(.borderlessButton).fixedSize()
         }
-        .controlSize(.small).disabled(store.busy != nil)
+        .disabled(store.busy != nil)
         .padding(.horizontal, Theme.contentPadding).padding(.top, 8).padding(.bottom, Theme.actionsBottomPadding)
     }
 
@@ -538,11 +545,14 @@ struct MenuView: View {
             Text("v\(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "dev")")
                 .font(.system(size: 10)).foregroundStyle(.tertiary)
             Spacer()
-            Button("Settings…") { store.showSettings() }.keyboardShortcut(",")
+            Button("Settings…") { store.showSettings() }
+                .buttonStyle(Theme.QuietTextButtonStyle(hoverID: "footer-settings")).keyboardShortcut(",")
             Button("Open Claude") { NSWorkspace.shared.open(URL(fileURLWithPath: "/Applications/Claude.app")) }
-            Button("Quit") { NSApp.terminate(nil) }.keyboardShortcut("q")
+                .buttonStyle(Theme.QuietTextButtonStyle(hoverID: "footer-open"))
+            Button("Quit") { NSApp.terminate(nil) }
+                .buttonStyle(Theme.QuietTextButtonStyle(hoverID: "footer-quit")).keyboardShortcut("q")
         }
-        .buttonStyle(.borderless).font(.system(size: 11))
+        .font(.system(size: 11))
         .padding(.horizontal, Theme.contentPadding).padding(.vertical, Theme.footerVPadding)
     }
 }
