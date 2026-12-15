@@ -73,6 +73,10 @@ enum Theme {
     /// the layout (a background with a negative outset, so resting size is
     /// pixel-identical).
     static let textHoverOutset: CGFloat = 5
+    /// Settings header: air above the segmented tab bar, and the gap between
+    /// the bar and the tab content (8/4-pt grid).
+    static let settingsTabsTopPadding: CGFloat = 12
+    static let settingsTabsBottomPadding: CGFloat = 8
 
     /// Render-only: `--hover id1,id2` (or `--render-hover <ids> <path>`) forces the
     /// hover look for the named panel controls in `--render` PNGs (a real pointer

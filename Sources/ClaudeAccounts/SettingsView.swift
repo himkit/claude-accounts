@@ -8,13 +8,41 @@ struct SettingsView: View {
     @State var tab: String = "general"
 
     var body: some View {
-        TabView(selection: $tab) {
-            GeneralTab().tabItem { Label("General", systemImage: "gearshape") }.tag("general")
-            AccountsTab().tabItem { Label("Accounts", systemImage: "person.2") }.tag("accounts")
-            SyncTab().tabItem { Label("Sync", systemImage: "arrow.triangle.2.circlepath") }.tag("sync")
-            BackupsTab().tabItem { Label("Backups", systemImage: "externaldrive") }.tag("backups")
-            AdvancedTab().tabItem { Label("Advanced", systemImage: "wrench.and.screwdriver") }.tag("advanced")
-            AboutTab().tabItem { Label("About", systemImage: "info.circle") }.tag("about")
+        VStack(spacing: 0) {
+            // Header: the tab bar as a centered segmented control with air above
+            // it, instead of a native TabView glued to the title bar. A native
+            // tab bar also draws a glass effect that never renders offscreen
+            // (the old --render-settings -24 hack); this draws identically in
+            // the window and in renders, in light and dark.
+            HStack {
+                Spacer(minLength: 0)
+                Picker("", selection: $tab) {
+                    Label("General", systemImage: "gearshape").tag("general")
+                    Label("Accounts", systemImage: "person.2").tag("accounts")
+                    Label("Sync", systemImage: "arrow.triangle.2.circlepath").tag("sync")
+                    Label("Backups", systemImage: "externaldrive").tag("backups")
+                    Label("Advanced", systemImage: "wrench.and.screwdriver").tag("advanced")
+                    Label("About", systemImage: "info.circle").tag("about")
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .fixedSize()
+                Spacer(minLength: 0)
+            }
+            .padding(.top, Theme.settingsTabsTopPadding)
+            .padding(.bottom, Theme.settingsTabsBottomPadding)
+            Group {
+                switch tab {
+                case "general": GeneralTab()
+                case "accounts": AccountsTab()
+                case "sync": SyncTab()
+                case "backups": BackupsTab()
+                case "advanced": AdvancedTab()
+                case "about": AboutTab()
+                default: GeneralTab()
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .frame(width: 900, height: 440)
         // Checkboxes, not switches: the first switch the app draws costs about 50 MB of graphics
