@@ -219,10 +219,10 @@ final class Store: ObservableObject {
     // MARK: actions
 
     func switchTo(_ a: Account) {
-        guard Dialog.confirm("Switch to \(a.title)?",
-            "Claude quits, loads the saved login of this account, and opens again. Your current login is saved first, so you can switch back at any time.\n\nRunning tasks in Claude stop. Finish them first.",
-            ok: "Switch") else { return }
         Task {
+            guard await Dialog.confirm("Switch to \(a.title)?",
+                "Claude quits, loads the saved login of this account, and opens again. Your current login is saved first, so you can switch back at any time.\n\nRunning tasks in Claude stop. Finish them first.",
+                ok: "Switch") else { return }
             guard let r = await perform("Switching to \(a.title)… If Claude asks to confirm the quit, click Quit.", ["switch", a.id]) else { return }
             let shared = r["shared"] as? Int ?? 0
             let warning = r["warning"] as? String
@@ -312,7 +312,9 @@ final class Store: ObservableObject {
     }
 
     /// The panel's own window, recorded by the panel view (see WindowReader).
-    weak var panelWindow: NSWindow?
+    weak var panelWindow: NSWindow? {
+        didSet { Dialog.panel = panelWindow }
+    }
 
     /// The menu bar icon. A click on it opens or closes the panel.
     private func statusButton() -> NSStatusBarButton? {
@@ -344,10 +346,10 @@ final class Store: ObservableObject {
     }
 
     func addAccount() {
-        guard Dialog.confirm("Add another account?",
-            "Claude quits, saves your current login, and opens signed out. Sign in with the other account. The app saves that login too, so you can switch with one click.",
-            ok: "Continue") else { return }
         Task {
+            guard await Dialog.confirm("Add another account?",
+                "Claude quits, saves your current login, and opens signed out. Sign in with the other account. The app saves that login too, so you can switch with one click.",
+                ok: "Continue") else { return }
             if await perform("Saving your login…", ["add"]) != nil {
                 banner = .info("Sign in to the new account in Claude. The app saves the login within 5 minutes, or when you switch.")
             }
@@ -356,10 +358,10 @@ final class Store: ObservableObject {
 
     /// "Sign in to save": the `add` flow, then wait until Claude is signed in to the picked account.
     func signInToSave(_ a: Account) {
-        guard Dialog.confirm("Sign in to \(a.title)?",
-            "Claude quits and opens signed out. Your login is saved first.\n\nThen sign in to \(a.title) in Claude. The app saves that login and tells you.\n\nRunning tasks in Claude stop.",
-            ok: "Continue") else { return }
         Task {
+            guard await Dialog.confirm("Sign in to \(a.title)?",
+                "Claude quits and opens signed out. Your login is saved first.\n\nThen sign in to \(a.title) in Claude. The app saves that login and tells you.\n\nRunning tasks in Claude stop.",
+                ok: "Continue") else { return }
             guard await perform("Saving your login…", ["add"]) != nil else { return }
             banner = .info("Now sign in to \(a.title) in Claude. The app waits for the sign-in.")
             await waitForSignIn(a)
@@ -396,7 +398,7 @@ final class Store: ObservableObject {
             }
             guard r.changes > 0 else { banner = .info("All your accounts already have every session."); return }
             let p = Self.syncPrompt(s, r)
-            guard Dialog.confirm(p.title, p.text, ok: "Sync") else { return }
+            guard await Dialog.confirm(p.title, p.text, ok: "Sync") else { return }
             if let out = await perform("Syncing sessions…", ["sync"]) {
                 banner = .success("\(out["changes"] as? Int ?? 0) sessions synced.")
             }
@@ -423,7 +425,7 @@ final class Store: ObservableObject {
                 banner = .info("No backups yet."); return
             }
             let titles = list.map { b in b.title + "  (\(b.sessions) sessions)" }
-            guard let i = Dialog.choose("Restore a backup",
+            guard let i = await Dialog.choose("Restore a backup",
                 "The session lists of all accounts go back to the backup. The current state is backed up first, so you can undo this. Claude quits and opens again.\n\nA \"Removed account\" backup brings back only the sessions of that account.",
                 titles, ok: "Restore") else { return }
             await restoreDone(list[i], await perform("Restoring…", ["restore", list[i].name]))
@@ -439,22 +441,26 @@ final class Store: ObservableObject {
     }
 
     func rename(_ a: Account) {
-        guard let v = Dialog.ask("Name this account", "For example, its email address. Leave empty to remove the name.", value: a.name) else { return }
-        Task { await perform("Saving…", ["label", a.id, v]) }
+        Task {
+            guard let v = await Dialog.ask("Name this account", "For example, its email address. Leave empty to remove the name.", value: a.name) else { return }
+            await perform("Saving…", ["label", a.id, v])
+        }
     }
 
     func forget(_ a: Account) {
-        guard Dialog.confirm("Forget the saved login of \(a.title)?",
-            "Its sessions stay. To switch to this account again, you must sign in once more.", ok: "Forget") else { return }
-        Task { await perform("Saving…", ["forget", a.id]) }
+        Task {
+            guard await Dialog.confirm("Forget the saved login of \(a.title)?",
+                "Its sessions stay. To switch to this account again, you must sign in once more.", ok: "Forget") else { return }
+            await perform("Saving…", ["forget", a.id])
+        }
     }
 
     func remove(_ a: Account) {
         if let why = Status.removeRefusal(status, a) { banner = .info(why); return }
         guard let s = status else { return }
         let c = s.removeConfirmation(a)
-        guard Dialog.confirm(c.title, c.text, ok: "Remove") else { return }
         Task {
+            guard await Dialog.confirm(c.title, c.text, ok: "Remove") else { return }
             if let r = await perform("Removing \(a.title)…", ["remove", a.id]) {
                 banner = .success("Removed \(a.title). Its sessions are in the backup \(r["backup"] as? String ?? "").")
                 await loadBackups()
@@ -501,10 +507,10 @@ final class Store: ObservableObject {
 
     func installUpdate() {
         guard let tag = update?.latest else { return }
-        guard Dialog.confirm("Install Claude Accounts \(tag)?",
-            "The app downloads the release, checks its checksum, replaces itself, and opens again. Claude is not touched.",
-            ok: "Install") else { return }
         Task {
+            guard await Dialog.confirm("Install Claude Accounts \(tag)?",
+                "The app downloads the release, checks its checksum, replaces itself, and opens again. Claude is not touched.",
+                ok: "Install") else { return }
             if await perform("Downloading \(tag)…", ["update-install", tag]) != nil {
                 busy = "Installing \(tag)…"  // the installer stops this app and opens the new one
             }
@@ -514,16 +520,16 @@ final class Store: ObservableObject {
     // MARK: uninstall
 
     func uninstall() {
-        guard Dialog.confirm("Uninstall Claude Accounts?",
-            """
-            This removes the app, the login item and the claude-switch command. \
-            Claude and its sessions do not change.
-
-            These stay, so you can install again without losing anything:
-            • Saved logins and settings: ~/Library/Application Support/Claude Account Switcher
-            • Backups: ~/Backups/claude-sessions
-            """, ok: "Uninstall") else { return }
         Task {
+            guard await Dialog.confirm("Uninstall Claude Accounts?",
+                """
+                This removes the app, the login item and the claude-switch command. \
+                Claude and its sessions do not change.
+
+                These stay, so you can install again without losing anything:
+                • Saved logins and settings: ~/Library/Application Support/Claude Account Switcher
+                • Backups: ~/Backups/claude-sessions
+                """, ok: "Uninstall") else { return }
             busy = "Uninstalling…"; banner = nil
             // The engine stops this app when it is done, so there is nothing to refresh after it.
             let r = await run(["uninstall"])
@@ -582,11 +588,11 @@ final class Store: ObservableObject {
     }
 
     func restore(_ b: BackupInfo) {
-        guard Dialog.confirm("Restore the backup \(b.title)?", b.isRemoved
-            ? "The sessions of the removed account come back. Newer session files stay. Other accounts do not change. The account comes back as not mine and without a saved login."
-            : "The session lists of all accounts go back to this backup. The current state is backed up first, so you can undo this. Claude quits and opens again.",
-            ok: "Restore") else { return }
         Task {
+            guard await Dialog.confirm("Restore the backup \(b.title)?", b.isRemoved
+                ? "The sessions of the removed account come back. Newer session files stay. Other accounts do not change. The account comes back as not mine and without a saved login."
+                : "The session lists of all accounts go back to this backup. The current state is backed up first, so you can undo this. Claude quits and opens again.",
+                ok: "Restore") else { return }
             await restoreDone(b, await perform("Restoring…", ["restore", b.name]))
             await loadBackups()
         }
@@ -640,10 +646,16 @@ enum LoginItem {
 
 // MARK: - Dialogs
 
+@MainActor
 enum Dialog {
-    static func confirm(_ title: String, _ text: String, ok: String) -> Bool {
-        NSApp.activate(ignoringOtherApps: true)
-        return alert(title, text, ok: ok).runModal() == .alertFirstButtonReturn
+    /// The menu bar panel while it is open (the Store records its window here). The panel is a
+    /// window at the pop-up-menu level, far above the level of a dialog, so a dialog opened
+    /// from it is a sheet of the panel: a sheet is ordered above its window whatever the level.
+    /// A dialog on the screen instead (the old `runModal`) was hidden behind the panel.
+    weak static var panel: NSWindow?
+
+    static func confirm(_ title: String, _ text: String, ok: String) async -> Bool {
+        await run(alert(title, text, ok: ok)) == .alertFirstButtonReturn
     }
 
     /// The alert that `confirm` shows (also used by the debug render of the sync preview).
@@ -655,19 +667,17 @@ enum Dialog {
     }
 
     /// A list choice. Returns the chosen index, or nil.
-    static func choose(_ title: String, _ text: String, _ items: [String], ok: String) -> Int? {
-        NSApp.activate(ignoringOtherApps: true)
+    static func choose(_ title: String, _ text: String, _ items: [String], ok: String) async -> Int? {
         let a = NSAlert()
         a.messageText = title; a.informativeText = text
         let pop = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 300, height: 26), pullsDown: false)
         pop.addItems(withTitles: items)
         a.accessoryView = pop
         a.addButton(withTitle: ok); a.addButton(withTitle: "Cancel")
-        return a.runModal() == .alertFirstButtonReturn ? pop.indexOfSelectedItem : nil
+        return await run(a) == .alertFirstButtonReturn ? pop.indexOfSelectedItem : nil
     }
 
-    static func ask(_ title: String, _ text: String, value: String) -> String? {
-        NSApp.activate(ignoringOtherApps: true)
+    static func ask(_ title: String, _ text: String, value: String) async -> String? {
         let a = NSAlert()
         a.messageText = title; a.informativeText = text
         let f = NSTextField(frame: NSRect(x: 0, y: 0, width: 280, height: 24))
@@ -675,7 +685,34 @@ enum Dialog {
         a.accessoryView = f
         a.addButton(withTitle: "Save"); a.addButton(withTitle: "Cancel")
         a.window.initialFirstResponder = f
-        guard a.runModal() == .alertFirstButtonReturn else { return nil }
+        guard await run(a) == .alertFirstButtonReturn else { return nil }
         return f.stringValue.trimmingCharacters(in: .whitespaces)
+    }
+
+    /// Shows the alert and returns the pressed button. Over the open panel it is a sheet of the
+    /// panel, so it shows where the click was and the panel stays open under it. Without the
+    /// panel (the shortcuts, a notification) it is the usual modal dialog, centred on screen.
+    /// The sheet is non-blocking: the caller awaits the answer.
+    private static func run(_ alert: NSAlert) async -> NSApplication.ModalResponse {
+        NSApp.activate(ignoringOtherApps: true)
+        guard let panel = panel, panel.isVisible else { return alert.runModal() }
+        // A second request while a sheet is up is dropped, like a click on a blocked window.
+        guard panel.attachedSheet == nil else { return .alertSecondButtonReturn }
+        alert.layout()
+        return await withCheckedContinuation { done in
+            // The panel's menu bar icon is not blocked by the sheet: the panel can close under
+            // the sheet, which goes with it and is never answered by itself. So the caller is
+            // answered (Cancel) once the panel is gone.
+            let watchdog = Task { @MainActor in
+                while panel.isVisible {
+                    do { try await Task.sleep(nanoseconds: 200_000_000) } catch { return }  // the sheet ended
+                }
+                panel.endSheet(alert.window, returnCode: .abort)
+            }
+            panel.beginSheet(alert.window) { response in
+                watchdog.cancel()
+                done.resume(returning: response)
+            }
+        }
     }
 }
