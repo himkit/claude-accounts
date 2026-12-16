@@ -35,7 +35,8 @@ def snapshot(sess):
 
 
 def run(env, *args) -> dict:
-    r = subprocess.run([ENGINE, *args], env=env, capture_output=True, text=True)
+    # Through the interpreter: Windows cannot execute a shebang script directly.
+    r = subprocess.run([sys.executable, "-I", ENGINE, *args], env=env, capture_output=True, text=True)
     if r.returncode != 0:
         raise AssertionError(f"engine {' '.join(args)} failed: {r.stderr.strip()}")
     return json.loads(r.stdout)
