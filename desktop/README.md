@@ -82,7 +82,9 @@ process gets a pinned system `PATH` (Linux `/usr/local/bin:/usr/bin:/bin`, Windo
 
 Closing the main window hides it to the tray while keep-running is on (the default). The tray
 menu has **Show Claude Accounts** and **Quit**; a left click on the tray icon shows and focuses
-the window. With keep-running off, closing the window closes the app.
+the window. With keep-running off, closing the window closes the app. The app is a single
+instance: launching it again shows and focuses the running window (single-instance identifier
+`com.himkit.claudeaccounts`).
 
 Permissions live in `src-tauri/capabilities/default.json`: core defaults plus window show/hide/
 set-focus, `notification:default`, `global-shortcut:*`, `autostart:default`,

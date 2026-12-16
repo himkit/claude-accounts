@@ -12,10 +12,15 @@ use std::ffi::OsString;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::mpsc;
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
 const ENGINE_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+/// How long to wait for the stdout/stderr readers after the engine exits. A grandchild that
+/// inherited the pipes (for example `xdg-open` launching Claude) keeps them open.
+const READER_JOIN_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct EngineResult {
@@ -352,20 +357,40 @@ pub fn run_engine(launch: Option<Launch>, args: &[String], input: Option<&str>) 
 
     let stdout_pipe = child.stdout.take();
     let stderr_pipe = child.stderr.take();
-    let stdout_reader = thread::spawn(move || {
-        let mut buf = Vec::new();
-        if let Some(mut pipe) = stdout_pipe {
-            let _ = pipe.read_to_end(&mut buf);
-        }
-        buf
-    });
-    let stderr_reader = thread::spawn(move || {
-        let mut buf = Vec::new();
-        if let Some(mut pipe) = stderr_pipe {
-            let _ = pipe.read_to_end(&mut buf);
-        }
-        buf
-    });
+    let stdout_buf = Arc::new(Mutex::new(Vec::new()));
+    let stderr_buf = Arc::new(Mutex::new(Vec::new()));
+    let (reader_tx, reader_rx) = mpsc::channel::<u8>();
+    let spawn_reader = |pipe: Option<Box<dyn Read + Send>>,
+                        buf: Arc<Mutex<Vec<u8>>>,
+                        tag: u8| {
+        let tx = reader_tx.clone();
+        thread::spawn(move || {
+            if let Some(mut pipe) = pipe {
+                let mut chunk = [0u8; 8192];
+                loop {
+                    match pipe.read(&mut chunk) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => {
+                            let mut guard = buf.lock().unwrap_or_else(|e| e.into_inner());
+                            guard.extend_from_slice(&chunk[..n]);
+                        }
+                    }
+                }
+            }
+            let _ = tx.send(tag);
+        });
+    };
+    spawn_reader(
+        stdout_pipe.map(|pipe| Box::new(pipe) as Box<dyn Read + Send>),
+        Arc::clone(&stdout_buf),
+        0,
+    );
+    spawn_reader(
+        stderr_pipe.map(|pipe| Box::new(pipe) as Box<dyn Read + Send>),
+        Arc::clone(&stderr_buf),
+        1,
+    );
+    drop(reader_tx);
 
     if let Some(text) = input
         && let Some(mut stdin) = child.stdin.take()
@@ -401,8 +426,24 @@ pub fn run_engine(launch: Option<Launch>, args: &[String], input: Option<&str>) 
     let Some(status) = status else {
         return EngineResult::fail("The engine did not answer in time.");
     };
-    let stdout = String::from_utf8_lossy(&stdout_reader.join().unwrap_or_default()).into_owned();
-    let stderr = String::from_utf8_lossy(&stderr_reader.join().unwrap_or_default()).into_owned();
+    // Wait for both readers with a bounded deadline; on timeout take what has arrived so far.
+    // The engine prints its JSON before exiting, so a grandchild holding the pipes open must not
+    // hang the command.
+    let reader_deadline = Instant::now() + READER_JOIN_TIMEOUT;
+    let mut readers_left = 2;
+    while readers_left > 0 {
+        let Some(left) = reader_deadline.checked_duration_since(Instant::now()) else {
+            break;
+        };
+        match reader_rx.recv_timeout(left) {
+            Ok(_) => readers_left -= 1,
+            Err(_) => break,
+        }
+    }
+    let stdout_bytes = stdout_buf.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let stderr_bytes = stderr_buf.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let stdout = String::from_utf8_lossy(&stdout_bytes).into_owned();
+    let stderr = String::from_utf8_lossy(&stderr_bytes).into_owned();
 
     if status.success() {
         return EngineResult {
@@ -594,5 +635,28 @@ mod tests {
         let result = run_engine(None, &["status".to_string()], None);
         assert!(!result.ok);
         assert_eq!(result.output, "Engine not found. Reinstall the app.");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn reader_join_is_bounded_when_grandchild_keeps_pipe_open() {
+        let _guard = lock();
+        let tmp = TempDir::new("grandchild");
+        let engine = write_script(
+            tmp.path(),
+            "fake-engine",
+            "#!/bin/sh\necho '{\"accounts\": []}'\nsleep 30 &\nexit 0\n",
+        );
+        let _env = EnvGuard::apply(&[("CLAUDE_SWITCH_ENGINE", engine.into_os_string())]);
+        let launch = resolve_engine(None);
+        let started = Instant::now();
+        let result = run_engine(launch, &[], None);
+        let elapsed = started.elapsed();
+        assert!(result.ok, "grandchild fake failed: {}", result.output);
+        assert_eq!(result.output.trim(), "{\"accounts\": []}");
+        assert!(
+            elapsed < Duration::from_secs(7),
+            "run_engine waited on the grandchild: {elapsed:?}"
+        );
     }
 }
