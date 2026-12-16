@@ -1,6 +1,11 @@
 // Dev mock of the store: the demo data of scripts/demo/claude-switch (README screenshots).
 // It reads and writes no files and runs no engine, so `npm run dev` works in a plain browser.
 // The real store is store/useStore.ts; both satisfy store/contract.ts.
+//
+// Demo scenes: `?scene=` in the URL (or `window.__demo = { scene }` set before
+// load, e.g. via Playwright addInitScript) switches the data set:
+//   main (default), welcome, empty, busy, hidden.
+// `?theme=light|dark` is read by main.tsx and forces the color scheme.
 
 import { create } from "zustand";
 import { liveUsageReason, relative, resetTime, usageBarLabel } from "~/core/format";
@@ -84,6 +89,59 @@ export const DEMO_LIVE: Record<string, CachedUsage> = {
 
 const DEMO_SYNC: SyncResult = { changes: 23, accounts: { [A]: 9, [S]: 14 }, skipped: [J, T], dryRun: true };
 
+function readScene(): string {
+  try {
+    const w = (globalThis as unknown as { __demo?: { scene?: string } }).__demo;
+    if (w?.scene) return w.scene;
+    if (typeof location !== "undefined") {
+      const q = new URLSearchParams(location.search).get("scene");
+      if (q) return q;
+    }
+  } catch {
+    // No scene hook: fall through to the default data set.
+  }
+  return "main";
+}
+
+export const DEMO_IDS = { A, S, J, T };
+
+function initialDemo(): {
+  status: Status;
+  busy: string | null;
+  welcomeDone: boolean;
+  pendingSwitch: Account | null;
+  syncPreview: SyncResult | null;
+} {
+  const scene = readScene();
+  const status: Status = structuredClone(DEMO_STATUS);
+  let busy: string | null = null;
+  let welcomeDone = true;
+  let pendingSwitch: Account | null = null;
+  let syncPreview: SyncResult | null = null;
+  if (scene === "welcome") {
+    welcomeDone = false;
+  } else if (scene === "empty") {
+    status.accounts = [];
+    status.paused = [];
+    status.current = "";
+    status.signedIn = false;
+  } else if (scene === "busy") {
+    busy = "Switching to sam@example.com…";
+  } else if (scene === "hidden") {
+    status.settings.hidden = [T];
+    status.accounts = status.accounts.map((a) => (a.id === T ? { ...a, hidden: true } : a));
+  }
+  // `?dialog=switch|sync` opens an engine confirmation for screenshots.
+  try {
+    const dialog = typeof location !== "undefined" ? new URLSearchParams(location.search).get("dialog") : null;
+    if (dialog === "switch") pendingSwitch = status.accounts.find((a) => a.id === S) ?? null;
+    else if (dialog === "sync") syncPreview = DEMO_SYNC;
+  } catch {
+    // No dialog hook.
+  }
+  return { status, busy, welcomeDone, pendingSwitch, syncPreview };
+}
+
 /** Panel order: pinned first, then the chosen order, then the rest; hidden accounts last while shown. */
 function panelOrder(status: Status, showHidden: boolean): Account[] {
   const { pinned, order, hidden } = status.settings;
@@ -104,9 +162,11 @@ function panelOrder(status: Status, showHidden: boolean): Account[] {
     .map((a) => byId.get(a.id)!);
 }
 
-function liveState(id: string, cache: Record<string, CachedUsage>): LiveRowState | null {
+function liveRow(id: string, cache: Record<string, CachedUsage>, liveOn: boolean | null): LiveRowState | null {
+  if (!liveOn) return null;
   const u = cache[id];
   if (!u) return null;
+  if (u.limits.length === 0) return { kind: "unavailable", reason: liveUsageReason(u.error ?? "unknown") };
   const bars: UsageBar[] = u.limits
     .filter((l) => l.resetsAt == null || l.resetsAt > now)
     .map((l) => ({
@@ -114,14 +174,16 @@ function liveState(id: string, cache: Record<string, CachedUsage>): LiveRowState
       percent: l.percent,
       resetText: l.resetsAt == null ? null : resetTime(l.resetsAt, now),
     }));
-  return { kind: "bars", bars, lastRead: u.error ? `Last read ${relative(u.readAt, now)}` : null, reason: u.error ? liveUsageReason(u.error) : null };
+  if (bars.length === 0) return { kind: "unavailable", reason: liveUsageReason(u.error ?? "unknown") };
+  return { kind: "bars", bars, lastRead: u.error ? `Last read ${relative(u.readAt)}` : null, reason: u.error ? liveUsageReason(u.error) : null };
 }
 
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const init = initialDemo();
 
 export const useAppStore: UseAppStore = create<AppStore>()((set, get) => ({
-  status: DEMO_STATUS,
-  busy: null,
+  status: init.status,
+  busy: init.busy,
   banner: null,
   showHidden: false,
   backups: [
@@ -130,10 +192,10 @@ export const useAppStore: UseAppStore = create<AppStore>()((set, get) => ({
     { name: "2026-11-07", kind: "pre-restore", time: "2026-11-07", sessions: 296, modified: now - 176400, account: null },
   ],
   update: { available: true, latest: "v1.3.1", url: "https://github.com/himkit/claude-accounts/releases/tag/v1.3.1", error: null },
-  liveCache: DEMO_LIVE,
+  liveCache: structuredClone(DEMO_LIVE),
   liveUsageProblem: null,
-  pendingSwitch: null,
-  syncPreview: null,
+  pendingSwitch: init.pendingSwitch,
+  syncPreview: init.syncPreview,
   launchAtLogin: false,
   keepRunning: true,
   shortcuts: { openPanel: true, nextAccount: true },
@@ -141,31 +203,35 @@ export const useAppStore: UseAppStore = create<AppStore>()((set, get) => ({
   successfulSwitches: 3,
   showStarRequest: true,
   whatsNewVersion: "1.3.0",
-  welcomeDone: false,
+  welcomeDone: init.welcomeDone,
   platform: "macos",
   appVersion: "1.3.0",
 
-  get accounts() { return panelOrder(DEMO_STATUS, true); },
-  get visibleAccounts() { return panelOrder(DEMO_STATUS, get().showHidden); },
-  get hiddenCount() { return DEMO_STATUS.settings.hidden.length; },
-  get current() { return DEMO_STATUS.accounts.find((a) => a.id === DEMO_STATUS.current) ?? null; },
+  get accounts() { return panelOrder(get().status ?? init.status, true); },
+  get visibleAccounts() {
+    const st = get().status;
+    return st ? panelOrder(st, get().showHidden) : [];
+  },
+  get hiddenCount() { return get().status?.settings.hidden.length ?? 0; },
+  get current() { const st = get().status; return st?.accounts.find((a) => a.id === st.current) ?? null; },
   get wrongAccountHint() { return null; },
   get emphasizedSwitchId() {
     const s = get();
-    const activeMax = Math.max(0, ...(liveState(DEMO_STATUS.current, DEMO_LIVE)?.kind === "bars" ? (liveState(DEMO_STATUS.current, DEMO_LIVE) as { bars: UsageBar[] }).bars.map((b) => b.percent) : [0]));
+    const st = liveRow(s.status?.current ?? "", s.liveCache, s.status?.settings.liveUsage ?? null);
+    const activeMax = st?.kind === "bars" ? Math.max(0, ...st.bars.map((b) => b.percent)) : 0;
     if (activeMax < 70) return null;
     return s.visibleAccounts.filter((a) => !a.current && a.savedLogin)
       .map((a) => ({ a, m: s.maxUsage(a) }))
       .filter((x): x is { a: Account; m: number } => x.m != null)
       .sort((x, y) => x.m - y.m)[0]?.a.id ?? null;
   },
-  isPinned: (a) => DEMO_STATUS.settings.pinned.includes(a.id),
-  account: (id) => DEMO_STATUS.accounts.find((a) => a.id === id) ?? null,
+  isPinned: (a) => get().status?.settings.pinned.includes(a.id) ?? false,
+  account: (id) => get().status?.accounts.find((a) => a.id === id) ?? null,
   maxUsage: (a) => {
-    const st = liveState(a.id, get().liveCache);
+    const st = liveRow(a.id, get().liveCache, get().status?.settings.liveUsage ?? null);
     return st?.kind === "bars" && st.bars.length ? Math.max(...st.bars.map((b) => b.percent)) : null;
   },
-  liveState: (id) => (DEMO_STATUS.settings.liveUsage ? liveState(id, get().liveCache) : null),
+  liveState: (id) => liveRow(id, get().liveCache, get().status?.settings.liveUsage ?? null),
   resetLine: (id) => {
     const a = get().account(id);
     if (!a?.limit?.resetsAt || a.limit.resetsAt < now) return null;
@@ -205,33 +271,77 @@ export const useAppStore: UseAppStore = create<AppStore>()((set, get) => ({
   confirmSwitch: async () => {
     const a = get().pendingSwitch;
     if (!a) return;
+    const st = get().status;
     set({ pendingSwitch: null });
     await get().perform(`Switching to ${a.name}…`, []);
-    set({ banner: { kind: "success", text: `Signed in as ${a.name}.` } });
+    if (!get().status) return;
+    set((s) => ({
+      status: st && s.status ? {
+        ...s.status,
+        current: a.id,
+        accounts: s.status.accounts.map((x) => ({ ...x, current: x.id === a.id, switchedAt: x.id === a.id ? Math.floor(Date.now() / 1000) : x.switchedAt })),
+      } : s.status,
+      banner: { kind: "success", text: `Signed in as ${a.name}.` },
+    }));
   },
-  switchToNext: async () => {},
+  switchToNext: async () => {
+    const s = get();
+    const mine = s.visibleAccounts.filter((a) => a.owned && a.savedLogin && !a.current);
+    if (mine.length > 0) s.requestSwitch(mine[0]);
+  },
   addAccount: async () => { await get().perform("Saving your login…", []); set({ banner: { kind: "info", text: "Sign in to the new account in Claude. The app saves the login within 5 minutes, or when you switch." } }); },
-  signInToSave: async () => {},
+  signInToSave: async (a) => { await get().perform(`Signing in to ${a.name}…`, []); set({ banner: { kind: "info", text: `Now sign in to ${a.name} in Claude. The app waits for the sign-in.` } }); },
   syncNow: async () => set({ syncPreview: DEMO_SYNC }),
   cancelSync: () => set({ syncPreview: null }),
   confirmSync: async () => { set({ syncPreview: null }); await get().perform("Syncing sessions…", []); set({ banner: { kind: "success", text: "23 sessions synced." } }); },
-  setOwned: async () => {},
+  setOwned: async (a, mine) => set((s) => (s.status ? { status: { ...s.status, accounts: s.status.accounts.map((x) => (x.id === a.id ? { ...x, owned: mine } : x)) } } : s)),
   loadBackups: async () => {},
-  restore: async () => {},
-  backup: async () => set({ banner: { kind: "success", text: "Backup saved to ~/Backups/claude-sessions/2026-12-16." } }),
-  rename: async () => {},
-  forget: async () => {},
-  remove: async () => {},
-  setHidden: async () => {},
-  setPinned: async () => {},
-  reorder: async () => {},
-  set: async () => {},
-  setNumber: async () => {},
+  restore: async (b) => { await get().perform(`Restoring ${b.name}…`, []); set({ banner: { kind: "success", text: `Restored ${get().backupTitle(b)}. The previous state was backed up first.` } }); },
+  backup: async () => {
+    await get().perform("Backing up…", []);
+    set((s) => ({
+      backups: [{ name: "2026-12-16", kind: "daily", time: "2026-12-16", sessions: 307, modified: Math.floor(Date.now() / 1000), account: null }, ...s.backups],
+      banner: { kind: "success", text: "Backup saved to ~/Backups/claude-sessions/2026-12-16." },
+    }));
+  },
+  rename: async (a, name) => set((s) => (s.status ? { status: { ...s.status, accounts: s.status.accounts.map((x) => (x.id === a.id ? { ...x, name } : x)) } } : s)),
+  forget: async (a) => set((s) => (s.status ? {
+    status: { ...s.status, accounts: s.status.accounts.map((x) => (x.id === a.id ? { ...x, savedLogin: false, savedAt: 0, savedMode: "" } : x)) },
+    banner: { kind: "success", text: `Forgot the saved login of ${a.name}. Its sessions stay.` },
+  } : s)),
+  remove: async (a) => set((s) => (s.status ? {
+    status: { ...s.status, accounts: s.status.accounts.filter((x) => x.id !== a.id) },
+    banner: { kind: "success", text: `Removed ${a.name}. Its sessions moved into the backups.` },
+  } : s)),
+  setHidden: async (a, hide) => set((s) => {
+    if (!s.status) return s;
+    const hidden = hide ? [...new Set([...s.status.settings.hidden, a.id])] : s.status.settings.hidden.filter((id) => id !== a.id);
+    return { status: { ...s.status, settings: { ...s.status.settings, hidden }, accounts: s.status.accounts.map((x) => (x.id === a.id ? { ...x, hidden: hide } : x)) } };
+  }),
+  setPinned: async (a, pin) => set((s) => {
+    if (!s.status) return s;
+    const pinned = pin ? [...new Set([...s.status.settings.pinned, a.id])] : s.status.settings.pinned.filter((id) => id !== a.id);
+    return { status: { ...s.status, settings: { ...s.status.settings, pinned } } };
+  }),
+  reorder: async (ids, to) => set((s) => {
+    if (!s.status || ids.length === 0) return s;
+    const moving = ids[0];
+    const rest = s.status.accounts.map((a) => a.id).filter((id) => id !== moving);
+    const order = [...rest.slice(0, to), moving, ...rest.slice(to)];
+    const byId = new Map(s.status.accounts.map((a) => [a.id, a]));
+    return { status: { ...s.status, accounts: order.map((id) => byId.get(id)!).filter(Boolean), settings: { ...s.status.settings, order } } };
+  }),
+  set: async (key, value) => set((s) => (s.status ? { status: { ...s.status, settings: { ...s.status.settings, [key]: value } } } : s)),
+  setNumber: async (key, value) => set((s) => (s.status ? { status: { ...s.status, settings: { ...s.status.settings, [key]: value } } } : s)),
   open: async () => {},
-  checkForUpdate: async () => {},
-  installUpdate: async () => {},
-  uninstall: async () => {},
+  checkForUpdate: async () => { await get().perform("Checking for updates…", []); set({ update: { available: false, latest: "v1.3.0", url: "https://github.com/himkit/claude-accounts/releases", error: null } }); },
+  installUpdate: async () => { set({ update: { available: false, latest: null, url: null, error: null } }); },
+  uninstall: async () => { set({ banner: { kind: "success", text: "The command link is removed. Saved logins, settings and backups stay." } }); },
   finishWelcome: () => set({ welcomeDone: true }),
-  copyDebugReport: async () => "Report copied. It has no emails and no account IDs.",
+  copyDebugReport: async () => {
+    const text = "Report copied. It has no emails and no account IDs.";
+    try { await navigator.clipboard.writeText("Claude Accounts debug report (demo)"); } catch { /* clipboard needs permission */ }
+    return text;
+  },
   openLog: async () => {},
 }));

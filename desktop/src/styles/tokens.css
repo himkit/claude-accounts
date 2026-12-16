@@ -1,0 +1,166 @@
+/* Design tokens for the Claude Accounts window app.
+ * Layer 1 (values) → layer 2 (semantic vars below) → layer 3 (Tailwind classes
+ * via @theme inline). Light and dark follow prefers-color-scheme; a
+ * data-theme="light|dark" attribute on <html> overrides it (screenshots). */
+
+@theme inline {
+  --color-canvas: var(--canvas);
+  --color-surface: var(--surface);
+  --color-raised: var(--raised);
+  --color-wash: var(--wash);
+  --color-ink: var(--ink);
+  --color-secondary: var(--secondary);
+  --color-faint: var(--faint);
+  --color-line: var(--line);
+  --color-accent: var(--accent);
+  --color-accent-ink: var(--accent-ink);
+  --color-tonal: var(--tonal-bg);
+  --color-tonal-border: var(--tonal-border);
+  --color-current: var(--current-bg);
+  --color-track: var(--bar-track);
+  --color-bar-quiet: var(--bar-quiet);
+  --color-bar-high: var(--bar-high);
+  --color-bar-critical: var(--bar-critical);
+  --color-ok: var(--ok);
+  --color-warn: var(--warn);
+  --color-err: var(--err);
+  --color-info: var(--info);
+}
+
+:root {
+  color-scheme: light dark;
+  --canvas: #ececee;
+  --surface: #ffffff;
+  --raised: #ffffff;
+  --wash: rgba(0, 0, 0, 0.045);
+  --ink: #1c1c1e;
+  --secondary: #636366;
+  --faint: #8e8e93;
+  --line: rgba(0, 0, 0, 0.12);
+  --accent: #007aff;
+  --accent-ink: #0059c2;
+  --tonal-bg: rgba(0, 122, 255, 0.13);
+  --tonal-border: rgba(0, 122, 255, 0.45);
+  --current-bg: rgba(0, 122, 255, 0.07);
+  --bar-track: rgba(120, 120, 128, 0.28);
+  --bar-quiet: #8e8e93;
+  --bar-high: #ff9f0a;
+  --bar-critical: #ff453a;
+  --ok: #1f7a33;
+  --warn: #9a5b00;
+  --err: #c01f28;
+  --info: #0059c2;
+  --shadow: 0 8px 28px rgba(0, 0, 0, 0.18);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --canvas: #1e1e20;
+    --surface: #2b2b2e;
+    --raised: #333336;
+    --wash: rgba(255, 255, 255, 0.055);
+    --ink: #f2f2f4;
+    --secondary: #a7a7ad;
+    --faint: #7c7c82;
+    --line: rgba(255, 255, 255, 0.14);
+    --accent: #0a84ff;
+    --accent-ink: #7ab8ff;
+    --tonal-bg: rgba(10, 132, 255, 0.22);
+    --tonal-border: rgba(10, 132, 255, 0.55);
+    --current-bg: rgba(10, 132, 255, 0.1);
+    --bar-track: rgba(120, 120, 128, 0.4);
+    --bar-quiet: #6e6e74;
+    --bar-high: #ff9f0a;
+    --bar-critical: #ff453a;
+    --ok: #4cc38a;
+    --warn: #ffb340;
+    --err: #ff6961;
+    --info: #7ab8ff;
+    --shadow: 0 12px 32px rgba(0, 0, 0, 0.5);
+  }
+}
+
+:root[data-theme="light"] {
+  --canvas: #ececee;
+  --surface: #ffffff;
+  --raised: #ffffff;
+  --wash: rgba(0, 0, 0, 0.045);
+  --ink: #1c1c1e;
+  --secondary: #636366;
+  --faint: #8e8e93;
+  --line: rgba(0, 0, 0, 0.12);
+  --accent: #007aff;
+  --accent-ink: #0059c2;
+  --tonal-bg: rgba(0, 122, 255, 0.13);
+  --tonal-border: rgba(0, 122, 255, 0.45);
+  --current-bg: rgba(0, 122, 255, 0.07);
+  --bar-track: rgba(120, 120, 128, 0.28);
+  --bar-quiet: #8e8e93;
+  --bar-high: #ff9f0a;
+  --bar-critical: #ff453a;
+  --ok: #1f7a33;
+  --warn: #9a5b00;
+  --err: #c01f28;
+  --info: #0059c2;
+  --shadow: 0 8px 28px rgba(0, 0, 0, 0.18);
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --canvas: #1e1e20;
+  --surface: #2b2b2e;
+  --raised: #333336;
+  --wash: rgba(255, 255, 255, 0.055);
+  --ink: #f2f2f4;
+  --secondary: #a7a7ad;
+  --faint: #7c7c82;
+  --line: rgba(255, 255, 255, 0.14);
+  --accent: #0a84ff;
+  --accent-ink: #7ab8ff;
+  --tonal-bg: rgba(10, 132, 255, 0.22);
+  --tonal-border: rgba(10, 132, 255, 0.55);
+  --current-bg: rgba(10, 132, 255, 0.1);
+  --bar-track: rgba(120, 120, 128, 0.4);
+  --bar-quiet: #6e6e74;
+  --bar-high: #ff9f0a;
+  --bar-critical: #ff453a;
+  --ok: #4cc38a;
+  --warn: #ffb340;
+  --err: #ff6961;
+  --info: #7ab8ff;
+  --shadow: 0 12px 32px rgba(0, 0, 0, 0.5);
+}
+
+/* Avatar palette: 8 calm pairs, indexed by colorIndex(account) % 8. */
+:root, :root[data-theme="light"] {
+  --av0-bg: #dbe4f5; --av0-fg: #2f4f9e;
+  --av1-bg: #d9ecdd; --av1-fg: #256b3a;
+  --av2-bg: #f3e3d3; --av2-fg: #8a4d16;
+  --av3-bg: #e7dcef; --av3-fg: #673d8f;
+  --av4-bg: #d3ecec; --av4-fg: #1f6b6e;
+  --av5-bg: #f2dada; --av5-fg: #96333a;
+  --av6-bg: #e2e2ea; --av6-fg: #4c4c58;
+  --av7-bg: #f0e8c8; --av7-fg: #7a5f12;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --av0-bg: #31406b; --av0-fg: #b9cdf5;
+    --av1-bg: #274a34; --av1-fg: #a9d8b6;
+    --av2-bg: #5c3d20; --av2-fg: #f0c795;
+    --av3-bg: #4c3568; --av3-fg: #d5bcf0;
+    --av4-bg: #23494b; --av4-fg: #a3d9db;
+    --av5-bg: #5e2b30; --av5-fg: #efa9ae;
+    --av6-bg: #3c3c44; --av6-fg: #c9c9d2;
+    --av7-bg: #544814; --av7-fg: #ead88d;
+  }
+}
+:root[data-theme="dark"] {
+  --av0-bg: #31406b; --av0-fg: #b9cdf5;
+  --av1-bg: #274a34; --av1-fg: #a9d8b6;
+  --av2-bg: #5c3d20; --av2-fg: #f0c795;
+  --av3-bg: #4c3568; --av3-fg: #d5bcf0;
+  --av4-bg: #23494b; --av4-fg: #a3d9db;
+  --av5-bg: #5e2b30; --av5-fg: #efa9ae;
+  --av6-bg: #3c3c44; --av6-fg: #c9c9d2;
+  --av7-bg: #544814; --av7-fg: #ead88d;
+}
