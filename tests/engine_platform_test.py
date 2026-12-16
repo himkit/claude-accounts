@@ -6,7 +6,7 @@ decryption checks are skipped and reported when `cryptography` is not installed)
 
 Usage: python3 tests/engine_platform_test.py
 """
-import hashlib, importlib.machinery, importlib.util, json, os, shutil, sqlite3, stat, subprocess, sys, tempfile, time
+import hashlib, importlib.machinery, importlib.util, json, os, shutil, signal, sqlite3, stat, subprocess, sys, tempfile, time
 
 sys.dont_write_bytecode = True  # importing the engine as a module must not leave __pycache__ in the repo
 
@@ -587,6 +587,198 @@ def test_decryption():
         cleanup(tmp)
 
 
+def test_ghost_profiles():
+    heading("ghost profiles: <acc>.tmp / <acc>.old are never accounts")
+    tmp = tempfile.mkdtemp(prefix="engine-platform-")
+    try:
+        env = make_env(tmp)
+        app = env["CLAUDE_APP_DIR"]
+        A = "aaaaaaaa-1111-4111-8111-111111111111"
+        B = "bbbbbbbb-2222-4222-8222-222222222222"
+        C = "cccccccc-3333-4333-8333-333333333333"
+        S = os.path.join(app, "claude-code-sessions")
+        os.makedirs(os.path.join(S, A, "org1"))
+        os.makedirs(os.path.join(S, B, "org2"))
+        os.makedirs(env["HOME"], exist_ok=True)
+        login_as(app, B, "cookieB")
+        run_json(env, "add")
+        login_as(app, A, "cookieA")
+        profiles = os.path.join(env["CLAUDE_SWITCH_HOME"], "profiles")
+        for suffix in (".tmp", ".old"):
+            ghost = os.path.join(profiles, B + suffix)
+            os.makedirs(ghost, exist_ok=True)
+            with open(os.path.join(ghost, "meta.json"), "w", encoding="utf-8") as f:
+                f.write('{"savedAt": 1, "mode": "switch"}')
+
+        st = run_json(env, "status")
+        ids = [a["id"] for a in st["accounts"]]
+        check("status lists the real account once, no .tmp/.old",
+              ids.count(B) == 1 and (B + ".tmp") not in ids and (B + ".old") not in ids, str(ids))
+        r = run_cli(env, "list")
+        check("list shows one row for the account, no ghost names",
+              r.returncode == 0 and r.stdout.count(B[:8]) == 1
+              and ".tmp" not in r.stdout and ".old" not in r.stdout, r.stdout)
+        sw = run_json(env, "switch", B[:8])
+        check("switch by short id resolves the one account",
+              sw.get("ok") is True and cookie_value(app) == "cookieB", str(sw))
+        sw = run_json(env, "switch", B)  # full id too
+        check("switch by full id resolves the one account", sw.get("account") == B, str(sw))
+
+        # restore-removed must not restore a <acc>.tmp staging folder from a backup
+        bk_name = "removed-20260101-000000-cccccccc"
+        bk = os.path.join(env["CLAUDE_SWITCH_BACKUPS"], bk_name)
+        for name in (C, C + ".tmp"):
+            org = os.path.join(bk, name, "org")
+            os.makedirs(org, exist_ok=True)
+            with open(os.path.join(org, "local_c1.json"), "w", encoding="utf-8") as f:
+                f.write('{"sessionId":"local_c1"}')
+        run_json(env, "restore", bk_name)
+        check("restore-removed ignores <acc>.tmp in the backup",
+              os.path.isdir(os.path.join(S, C)) and not os.path.exists(os.path.join(S, C + ".tmp")))
+
+        # a Fail while building the tmp profile removes tmp and keeps the old profile
+        mod = load_engine(env, "engine_ghost_mod")
+        D = "dddddddd-4444-4444-8444-444444444444"
+        dest = os.path.join(profiles, D)
+        os.makedirs(dest, exist_ok=True)
+        with open(os.path.join(dest, "meta.json"), "w", encoding="utf-8") as f:
+            f.write('{"savedAt": 1, "mode": "switch"}')
+        def boom(*_a, **_k):
+            raise mod.Fail("boom")
+        mod.copy_file = boom
+        raised = None
+        try:
+            mod.save_login(dest, "switch")
+        except mod.Fail as e:
+            raised = str(e)
+        check("save_login cleans <acc>.tmp when a copy raises Fail",
+              raised == "boom" and not os.path.exists(dest + ".tmp") and os.path.isdir(dest), str(raised))
+        with open(os.path.join(dest, "meta.json"), encoding="utf-8") as f:
+            check("the old profile stays intact", json.load(f).get("savedAt") == 1)
+    finally:
+        cleanup(tmp)
+
+
+def test_linux_process_matcher():
+    heading("Linux process matcher: exe realpath, never comm alone, never the Code CLI")
+    tmp = tempfile.mkdtemp(prefix="engine-platform-")
+    try:
+        env = make_env(tmp)
+        mod = load_engine(env, "engine_matcher")
+        cfg = os.path.join(tmp, "fake", "claude-desktop")
+        check("comm 'claude' with a different exe is not matched",
+              mod.is_desktop_process("/usr/bin/claude", "claude", cfg) is False)
+        check("comm 'claude-desktop' with a different exe is not matched",
+              mod.is_desktop_process("/usr/bin/claude", "claude-desktop", cfg) is False)
+        check("node_modules claude-code exe is skipped",
+              mod.is_desktop_process("/home/u/app/node_modules/@anthropic-ai/claude-code/claude-desktop",
+                                     "claude-desktop", cfg) is False)
+        check("~/.local/bin/claude CLI link is skipped",
+              mod.is_desktop_process(os.path.join(mod.HOME, ".local", "bin", "claude"), "claude", cfg) is False)
+        check("desktop basename matches the configured desktop",
+              mod.is_desktop_process("/usr/lib/claude-desktop/claude-desktop", "claude-desktop", cfg) is True)
+        check("bare 'claude' outside a desktop install is not matched",
+              mod.is_desktop_process("/usr/local/bin/claude", "claude",
+                                     os.path.join(tmp, "fake", "claude")) is False)
+        if os.name != "nt":  # POSIX /opt paths cannot be expressed as Windows realpaths
+            check("bare 'claude' inside /opt/claude* is matched",
+                  mod.is_desktop_process("/opt/claude-desktop/claude", "claude",
+                                         "/opt/claude-desktop/claude") is True)
+        fake = os.path.join(tmp, "bin", "claude")
+        os.makedirs(os.path.dirname(fake), exist_ok=True)
+        with open(fake, "w", encoding="utf-8") as f:
+            f.write("#!/bin/sh\n")
+        os.chmod(fake, 0o755)
+        check("candidate named 'claude' outside a desktop install is rejected",
+              mod._linux_desktop_candidate(fake, "claude") is False)
+        check("candidate named 'claude-desktop' is accepted",
+              mod._linux_desktop_candidate(fake, "claude-desktop") is True)
+        default = mod._linux_default_claude_bin()
+        check("Linux default is never the Code CLI path",
+              not (os.path.basename(default) == "claude"
+                   and not mod._linux_desktop_install_path(default)), default)
+    finally:
+        cleanup(tmp)
+
+
+def test_open_claude_detached():
+    heading("open_claude detaches stdio (a launcher that prints and sleeps must not block the engine)")
+    if os.name == "nt":
+        print("  skip: os.startfile has no fake launcher seam on Windows")
+        return
+    tmp = tempfile.mkdtemp(prefix="engine-platform-")
+    pid = None
+    try:
+        env = make_env(tmp, CLAUDE_SWITCH_TEST=None)
+        opener = "open" if sys.platform == "darwin" else "xdg-open"
+        bindir = os.path.join(tmp, "fakebin")
+        os.makedirs(bindir, exist_ok=True)
+        log_path = os.path.join(tmp, "opener.log")
+        pid_path = os.path.join(tmp, "opener.pid")
+        script = os.path.join(bindir, opener)
+        with open(script, "w", encoding="utf-8") as f:
+            f.write("#!/bin/sh\n"
+                    'echo "$@" > "$FAKE_OPEN_LOG"\n'
+                    'echo "$$" > "$FAKE_OPEN_PID"\n'
+                    "echo NOISE_ON_STDOUT\n"
+                    "exec sleep 5\n")
+        os.chmod(script, 0o755)
+        env["PATH"] = bindir + os.pathsep + env.get("PATH", "")
+        env["FAKE_OPEN_LOG"] = log_path
+        env["FAKE_OPEN_PID"] = pid_path
+        start = time.time()
+        try:
+            r = run_cli(env, "open-session", "sess-1", timeout=15)
+            elapsed = time.time() - start
+            ok = r.returncode == 0 and elapsed < 4.0 and "NOISE_ON_STDOUT" not in r.stdout
+            try:
+                parsed = json.loads(r.stdout)
+            except ValueError:
+                parsed = None
+            check("open-session returns promptly with JSON only",
+                  ok and parsed == {"ok": True}, f"rc={r.returncode} {elapsed:.1f}s {r.stdout[:120]!r}")
+        except subprocess.TimeoutExpired:
+            check("open-session returns promptly with JSON only", False, "timed out")
+        deadline = time.time() + 2
+        while not os.path.exists(log_path) and time.time() < deadline:
+            time.sleep(0.05)
+        log_text = open(log_path, encoding="utf-8").read() if os.path.exists(log_path) else ""
+        check("the fake opener was started with the claude:// URL",
+              "claude://claude.ai/epitaxy/sess-1" in log_text, log_text.strip())
+        if os.path.exists(pid_path):
+            try:
+                pid = int(open(pid_path, encoding="utf-8").read().strip())
+            except ValueError:
+                pid = None
+    finally:
+        if pid:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except OSError:
+                pass
+        cleanup(tmp)
+
+
+def test_end_journal():
+    heading("end_journal retries, removes a read-only journal, and ignores a missing one")
+    tmp = tempfile.mkdtemp(prefix="engine-platform-")
+    try:
+        env = make_env(tmp)
+        mod = load_engine(env, "engine_journal")
+        os.makedirs(env["CLAUDE_SWITCH_HOME"], exist_ok=True)
+        j = os.path.join(env["CLAUDE_SWITCH_HOME"], "journal.json")
+        check("missing journal is not an error", mod.end_journal() is None and not os.path.exists(j))
+        with open(j, "w", encoding="utf-8") as f:
+            json.dump({"op": "switch", "step": "started"}, f)
+        os.chmod(j, stat.S_IRUSR | stat.S_IRGRP | stat.S_IROTH)
+        mod.end_journal()
+        check("journal is removed (read-only file too)", not os.path.exists(j))
+        mod.end_journal()
+        check("calling end_journal again is not an error", not os.path.exists(j))
+    finally:
+        cleanup(tmp)
+
+
 def test_uninstall_and_update_off_mac():
     heading("uninstall links and update-install off macOS")
     if sys.platform == "darwin":
@@ -639,6 +831,10 @@ def main():
     test_lock_busy()
     test_backup_restore()
     test_recover_failure()
+    test_ghost_profiles()
+    test_linux_process_matcher()
+    test_open_claude_detached()
+    test_end_journal()
     test_decryption()
     test_uninstall_and_update_off_mac()
     print()

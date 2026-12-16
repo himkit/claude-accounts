@@ -29,16 +29,26 @@ uninstall), plus the existing update test seams. `status` returns
 
 ## Claude process handling
 
-- **Running:** macOS `ps -axo comm` (exact exe path); Linux `ps -eo pid=,comm=` (fallback
-  `pgrep -x`) for the basename of `CLAUDE_BIN` (truncated to 15 chars as `comm` is),
-  overridable with `CLAUDE_SWITCH_CLAUDE_BIN`; Windows `tasklist /FI "IMAGENAME eq
-  Claude.exe" /NH` for the basename of `CLAUDE_BIN`.
+- **Running:** macOS `ps -axo comm` (exact exe path); Linux reads `/proc/<pid>/exe` and
+  matches its **realpath basename** against the configured desktop exe via the pure helper
+  `is_desktop_process(exe, comm, configured)` — `comm` is never trusted (Claude Code is
+  also `claude`) and processes whose exe is the Claude Code CLI
+  (`node_modules/@anthropic-ai/claude-code`, `~/.claude/local`, `~/.local/bin/claude`
+  script/symlink) are always skipped. The Linux default `CLAUDE_BIN` is desktop-specific:
+  candidates by basename `claude-desktop`, `Claude`, `claude-desktop-bin`, and `claude`
+  **only** when its realpath is inside a desktop install (`/opt/claude*`,
+  `/usr/lib/claude-desktop*`, AppImage paths `/usr/bin/claude-desktop`,
+  `~/.local/bin/claude-desktop`); the fallback name is `claude-desktop`. It is never
+  `shutil.which("claude")` (the Code CLI). `CLAUDE_SWITCH_CLAUDE_BIN` overrides it.
+  Windows uses `tasklist /FI "IMAGENAME eq Claude.exe" /NH` for the basename of `CLAUDE_BIN`.
 - **Quit:** macOS `osascript ... tell application id "com.anthropic.claudefordesktop" to
-  quit`; Linux SIGTERM to the matching PIDs, wait up to `QUIT_WAIT`, then SIGKILL; Windows
-  `taskkill /IM Claude.exe` (WM_CLOSE), wait, then `taskkill /F /IM Claude.exe`.
+  quit`; Linux SIGTERM to the matching desktop PIDs, wait up to `QUIT_WAIT`, then SIGKILL;
+  Windows `taskkill /IM Claude.exe` (WM_CLOSE), wait, then `taskkill /F /IM Claude.exe`.
 - **Open:** `claude://` URL scheme everywhere: macOS `open`, Linux `xdg-open`, Windows
-  `os.startfile`. Test mode (`CLAUDE_SWITCH_TEST=1`) uses `APP/.running` and never
-  launches anything.
+  `os.startfile`. On POSIX the launcher is spawned with `stdin/stdout/stderr=DEVNULL`,
+  `start_new_session=True`, `close_fds=True` and without waiting, so the launched Claude
+  never inherits the engine's stdout/stderr pipes (the host waits for those pipes). Test
+  mode (`CLAUDE_SWITCH_TEST=1`) uses `APP/.running` and never launches anything.
 - **Version:** macOS reads `Info.plist`; Windows reads the exe version resource with
   ctypes `GetFileVersionInfoW` when `CLAUDE_SWITCH_CLAUDE_BIN` is an existing `.exe`, else
   `"unknown"`; Linux `dpkg-query -W -f='${Version}' claude-desktop`, else `"unknown"`.
@@ -61,15 +71,25 @@ uninstall), plus the existing update test seams. `status` returns
   `shutil.rmtree` uses an `onerror` that clears the read-only bit; `copytree` uses
   `dirs_exist_ok=True` and `ignore_dangling_symlinks=True`. `long_path()` adds the
   `\\?\` prefix on Windows above 240 characters in the delete/copy/move/login helpers.
-- **Journal:** `checkpoint()` fsyncs the journal temp file before the rename. `recover()`
-  never raises: a failed rollback/finish logs the error, keeps the journal and returns
-  `{"ok": false, ..., "message": "Recovery did not finish. Close Claude and run recover
-  again."}`. A busy lock returns `{"ok": true, "recovered": false, "running": true}`.
+- **Journal:** `checkpoint()` fsyncs the journal temp file before the rename. `end_journal()`
+  removes `journal.json` through `remove_path()` (retries on Windows locks); a journal that
+  is already gone is not an error. `recover()` never raises: a failed rollback/finish logs
+  the error, keeps the journal and returns `{"ok": false, ..., "message": "Recovery did
+  not finish. Close Claude and run recover again."}`. A busy lock returns
+  `{"ok": true, "recovered": false, "running": true}`.
+- **Profile folders:** account folders are UUIDs. Staging `PROFILES/<acc>.tmp` /
+  `PROFILES/<acc>.old` folders and the `tmp`/`update` working folders are never accounts:
+  `known_accounts()`/`profile_names()`, account enumeration from sessions, `status`/`list`
+  and `restore-removed` skip names ending in `.tmp`/`.old`, hidden names, `tmp` and
+  `update`. A leftover tmp/old folder therefore cannot create ghost accounts or make
+  `resolve("<uuid>")` ambiguous.
 - **Saving a login while Claude runs** (`save_login` mode `auto`/`signin`): the profile is
-  built in `dest.tmp`; if any file (including LevelDB files) cannot be copied, the temp
-  folder is removed, `save_login` raises, `save_live_login` logs and returns `False`, and
-  the previous profile stays untouched. The old profile is moved aside to `dest.old`
-  before the swap so even a failed rename keeps the previous saved login.
+  built in `dest.tmp`; if any file (including LevelDB files) cannot be copied, or any build
+  step raises `Fail`/OSError, the temp folder is removed, the error propagates, and the
+  previous profile stays untouched. The old profile is moved aside to `dest.old` before
+  the swap (via `replace_path`) so even a failed rename keeps the previous saved login;
+  the `.old` cleanup goes through `remove_path()` (retries, read-only fallback) and a
+  remaining `.old` is logged and ignored by account enumeration.
 - **SQLite URIs:** Windows uses `pathlib.Path(path).as_uri() + "?immutable=1"` (absolute
   `file:///C:/...`); POSIX keeps `file:<path>?...`.
 - **Permissions:** `os.umask(0o077)` is POSIX only. On Windows profiles live under
@@ -148,9 +168,12 @@ on this Mac):
   paths, read-only/locked file retries (the recover failure test uses a real locked file
   handle on Windows), and uninstall shim detection in `%LOCALAPPDATA%\Microsoft\WindowsApps`/
   `%USERPROFILE%\bin`.
-- Linux: process detection (`ps`/`pgrep`), SIGTERM→SIGKILL quit, `xdg-open`, `dpkg-query`
-  version, XDG paths, `secret-tool` keyring lookup (with timeout; falls back to `peanuts`),
-  and link removal in `~/.local/bin`. Claude desktop on Linux is unofficial: the
+- Linux: `/proc/<pid>/exe` process detection against a real desktop install, default
+  desktop exe discovery across `PATH`/`/opt`/`/usr/lib/claude-desktop*`/`~/.local/bin`,
+  SIGTERM→SIGKILL quit, `xdg-open` detached stdio, `dpkg-query` version, XDG paths,
+  `secret-tool` keyring lookup (with timeout; falls back to `peanuts`), and link removal
+  in `~/.local/bin`. The pure matcher and candidate rules are covered on all platforms by
+  `tests/engine_platform_test.py`. Claude desktop on Linux is unofficial: the
   `~/.config/Claude` / `~/.local/share/claude-account-switcher` layout is assumed.
 - Not ported in this pass: the bash suites (`engine_test.sh`, `crash_test.sh`,
   `install_test.sh`) use `/usr/bin/python3`, the `sqlite3` CLI and `fcntl` lock holders;

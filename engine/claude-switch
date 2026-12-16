@@ -62,13 +62,103 @@ def _default_base_dir():
     return os.path.join(data, "claude-account-switcher")
 
 
+LINUX_DESKTOP_BASENAMES = ("claude-desktop", "Claude", "claude-desktop-bin")
+LINUX_CLI_MARKERS = ("node_modules/@anthropic-ai/claude-code", "/.claude/local", "/claude-code/")
+
+
+def _linux_desktop_install_path(path):
+    """True when realpath(path) is inside a Claude desktop install (never the Claude Code CLI)."""
+    if not path:
+        return False
+    real = os.path.realpath(path).lower()
+    if real.startswith("/opt/claude"):  # /opt/claude*, /opt/Claude*
+        return True
+    if real.startswith("/usr/lib/claude-desktop"):
+        return True
+    local_desktop = os.path.join(HOME, ".local", "bin", "claude-desktop").lower()
+    return real in ("/usr/bin/claude-desktop", local_desktop)
+
+
+def _linux_cli_exe(path):
+    """True when path is the Claude Code CLI (never the desktop app)."""
+    if not path:
+        return False
+    raw = path[:-len(" (deleted)")] if path.endswith(" (deleted)") else path
+    real = os.path.realpath(raw)
+    low_raw, low_real = raw.lower(), real.lower()
+    if any(m in low_raw or m in low_real for m in LINUX_CLI_MARKERS):
+        return True
+    cli_links = (os.path.join(HOME, ".local", "bin", "claude").lower(),
+                 os.path.join(os.path.expanduser("~"), ".local", "bin", "claude").lower())
+    if low_raw in cli_links or low_real in cli_links:
+        return not _linux_desktop_install_path(real)
+    return False
+
+
+def _linux_desktop_candidate(path, name):
+    if not path or _linux_cli_exe(path):
+        return False
+    real = os.path.realpath(path)
+    if not os.path.exists(real):
+        return False
+    if name == "claude":
+        return _linux_desktop_install_path(real)
+    return True
+
+
+def _linux_default_claude_bin():
+    """Linux desktop exe: claude-desktop/Claude/claude-desktop-bin, or "claude" only inside a desktop install."""
+    dirs = []
+    for d in (os.environ.get("PATH") or "").split(os.pathsep):
+        if d and d not in dirs:
+            dirs.append(d)
+    for d in (os.path.join(HOME, ".local", "bin"), "/usr/bin", "/usr/local/bin"):
+        if d not in dirs:
+            dirs.append(d)
+    for pattern in ("/opt/*", "/usr/lib/claude-desktop*"):
+        for d in glob.glob(pattern):
+            if os.path.isdir(d) and d not in dirs:
+                dirs.append(d)
+    for name in LINUX_DESKTOP_BASENAMES + ("claude",):
+        for d in dirs:
+            p = os.path.join(d, name)
+            if os.path.isfile(p) and os.access(p, os.X_OK) and _linux_desktop_candidate(p, name):
+                return p
+    return "claude-desktop"
+
+
+def is_desktop_process(exe, comm, configured):
+    """Linux: is a process with /proc/<pid>/exe `exe` the configured Claude desktop? Matches the
+    exe realpath basename, never comm alone, and never the Claude Code CLI."""
+    if not isinstance(exe, str) or not exe:
+        return False
+    if exe.endswith(" (deleted)"):
+        exe = exe[:-len(" (deleted)")]
+    if _linux_cli_exe(exe):
+        return False
+    real = os.path.realpath(exe)
+    if not real or real == "/":
+        return False
+    cfg = configured or ""
+    cfg_base = os.path.basename(cfg.rstrip("/")) if cfg else ""
+    exe_base = os.path.basename(real)
+    same = bool(cfg) and ((os.path.realpath(cfg) == real) or (cfg_base and cfg_base == exe_base))
+    if cfg_base and not same:
+        return False
+    if exe_base == "claude":
+        return _linux_desktop_install_path(real)
+    if exe_base in LINUX_DESKTOP_BASENAMES:
+        return True
+    return bool(cfg_base and cfg_base == exe_base)
+
+
 def _default_claude_bin():
     if IS_MAC:
         return "/Applications/Claude.app/Contents/MacOS/Claude"
     if IS_WIN:
         local = os.environ.get("LOCALAPPDATA") or os.path.join(HOME, "AppData", "Local")
         return os.path.join(local, "AnthropicClaude", "claude.exe")
-    return shutil.which("claude") or "claude"
+    return _linux_default_claude_bin()
 
 
 APP = os.environ.get("CLAUDE_APP_DIR", _default_app_dir())
@@ -418,17 +508,33 @@ def lock_held():
         return False
 
 
+def _valid_account_name(name):
+    """True for an account folder name, false for staging/work folders (acc.tmp, acc.old, tmp, update)."""
+    return (bool(name) and not name.startswith(".") and not name.endswith((".tmp", ".old"))
+            and name not in ("tmp", "update"))
+
+
+def profile_names():
+    """Account folders in PROFILES, without hidden or staging/work folders."""
+    try:
+        return [p for p in os.listdir(PROFILES) if _valid_account_name(p)]
+    except OSError:
+        return []
+
+
 def account_dirs():
     """{account: [org folders]} from the session store."""
     out = {}
     for d in glob.glob(os.path.join(SESS, "*", "*")):
         if os.path.isdir(d):
-            out.setdefault(os.path.basename(os.path.dirname(d)), []).append(d)
+            acc = os.path.basename(os.path.dirname(d))
+            if _valid_account_name(acc):
+                out.setdefault(acc, []).append(d)
     return out
 
 
 def known_accounts():
-    ids = set(account_dirs()) | {p for p in os.listdir(PROFILES) if not p.startswith(".")}
+    ids = set(account_dirs()) | set(profile_names())
     cur = current_account()
     if cur:
         ids.add(cur)
@@ -476,8 +582,8 @@ def require_no_pending():
 
 
 def end_journal():
-    with contextlib.suppress(FileNotFoundError):
-        os.remove(JOURNAL)
+    """Remove the journal; retries on Windows locks and does nothing when it is already gone."""
+    remove_path(JOURNAL)
 
 
 # ---------- version and layout guard ----------
@@ -618,30 +724,29 @@ def _macos_claude_running():
     return CLAUDE_BIN in out.splitlines()
 
 
-def _claude_process_name():
-    name = os.path.basename(CLAUDE_BIN).strip()
-    return name or "claude"
-
-
 def _linux_claude_pids():
-    name = _claude_process_name()
+    """Linux desktop PIDs from /proc/<pid>/exe; comm is never trusted (the Code CLI is also "claude")."""
+    pids = []
     try:
-        out = subprocess.run(["ps", "-eo", "pid=,comm="], capture_output=True, text=True,
-                             encoding="utf-8", errors="replace", timeout=10).stdout
-        pids = []
-        for line in out.splitlines():
-            parts = line.strip().split(None, 1)
-            if len(parts) == 2 and os.path.basename(parts[1])[:15] == name[:15]:
-                with contextlib.suppress(ValueError):
-                    pids.append(int(parts[0]))
+        entries = os.listdir("/proc")
+    except OSError:
         return pids
-    except (OSError, subprocess.TimeoutExpired):
+    for entry in entries:
+        if not entry.isdigit():
+            continue
+        pid = int(entry)
         try:
-            r = subprocess.run(["pgrep", "-x", name[:15]], capture_output=True, text=True,
-                               encoding="utf-8", errors="replace", timeout=10)
-            return [int(x) for x in r.stdout.split() if x.isdigit()]
-        except (OSError, subprocess.TimeoutExpired):
-            return []
+            exe = os.readlink(f"/proc/{pid}/exe")
+        except OSError:
+            continue
+        try:
+            with open(f"/proc/{pid}/comm", encoding="utf-8", errors="replace") as f:
+                comm = f.read().strip()
+        except OSError:
+            comm = ""
+        if is_desktop_process(exe, comm, CLAUDE_BIN):
+            pids.append(pid)
+    return pids
 
 
 def _linux_claude_running():
@@ -751,15 +856,21 @@ def quit_or_cancel():
         raise
 
 
+def _spawn_detached(cmd):
+    """Start a launcher without inheriting the engine's stdio pipes and without waiting for it."""
+    subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                     start_new_session=True, close_fds=True)
+
+
 def open_claude(url=None):
     if TEST:
         return
     if IS_MAC:
-        subprocess.run(["open", url] if url else ["open", "-b", BUNDLE_ID])
+        _spawn_detached(["open", url] if url else ["open", "-b", BUNDLE_ID])
     elif IS_WIN:
         getattr(os, "startfile")(url or "claude://")
     else:
-        subprocess.run(["xdg-open", url or "claude://"])
+        _spawn_detached(["xdg-open", url or "claude://"])
 
 
 def cookie_has_session(path):
@@ -822,9 +933,11 @@ def save_login(dest, mode):
         cfg = read_json(os.path.join(APP, "config.json"), {}) or {}
         write_json(os.path.join(tmp, "config-keys.json"), {k: cfg[k] for k in CONFIG_KEYS if k in cfg})
         write_json(os.path.join(tmp, "meta.json"), {"savedAt": time.time(), "mode": mode})
-    except (OSError, shutil.Error, sqlite3.Error) as e:
+    except (OSError, shutil.Error, sqlite3.Error, Fail) as e:
         with contextlib.suppress(Fail):
             remove_path(tmp)
+        if isinstance(e, Fail):
+            raise
         raise Fail(f"Could not save the login. Nothing was changed: {e}")
     old = dest + ".old"
     with contextlib.suppress(Fail):
@@ -848,8 +961,10 @@ def save_login(dest, mode):
             remove_path(tmp)
         raise
     if moved_old:
-        with contextlib.suppress(Fail):
+        try:
             remove_path(old)
+        except Fail as e:
+            log(f"could not remove the old login folder {old}: {e}")
 
 
 def load_login(src):
@@ -1592,7 +1707,7 @@ def restore_removed(name):
     with lock():
         undo = pre_restore_backup()
         for acc in os.listdir(src):
-            if os.path.isdir(os.path.join(src, acc)):
+            if _valid_account_name(acc) and os.path.isdir(os.path.join(src, acc)):
                 sync_tree(os.path.join(src, acc), os.path.join(SESS, acc), "update")
     log(f"restored removed account from backup {name} (undo: {undo})")
     return {"ok": True, "restored": name, "undo": undo}
