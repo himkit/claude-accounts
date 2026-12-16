@@ -189,7 +189,7 @@ export function liveUsageReason(error: string): string {
       return "claude.ai refused the request (HTTP 403).";
     default:
       return error.startsWith("http-")
-        ? `claude.ai answered with an error (HTTP ${error.slice(5)})).`
+        ? `claude.ai answered with an error (HTTP ${error.slice(5)}).`
         : `Live usage failed (${error}).`;
   }
 }

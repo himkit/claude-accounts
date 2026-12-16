@@ -55,7 +55,7 @@ export function syncPreviewLines(s: Status, r: SyncResult): string[] {
   return Object.entries(r.accounts)
     .filter(([, n]) => n > 0)
     .sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1))
-    .map(([id, n]) => `${s.accounts.find((a) => a.id === id)?.name || id.slice(0, 8)}: ${n} sessions`);
+    .map(([id, n]) => `${s.accounts.find((a) => a.id === id) ? accountTitle(s.accounts.find((a) => a.id === id)!) : id.slice(0, 8)}: ${n} sessions`);
 }
 
 /** Title and text of the sync confirmation. */
