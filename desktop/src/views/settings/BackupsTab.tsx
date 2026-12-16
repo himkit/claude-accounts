@@ -25,7 +25,7 @@ export function BackupsTab() {
 
   return (
     <div className="max-w-[560px]">
-      <div className="flex items-center justify-between gap-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <p className="text-[12px] text-secondary">
           A restore backs up the current state first, so you can undo it.
         </p>

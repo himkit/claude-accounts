@@ -26,7 +26,7 @@ export function GeneralTab() {
       <div className="py-1.5">
         <p className="text-[13px] text-ink">Shortcuts</p>
         <div className="mt-1.5 space-y-1.5">
-          <div className="flex items-center justify-between gap-4">
+          <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
             <span className="text-[12px] text-secondary">
               Show window <kbd>Ctrl</kbd> <kbd>Opt</kbd> <kbd>⌘</kbd> <kbd>C</kbd>
             </span>
@@ -36,7 +36,7 @@ export function GeneralTab() {
               onChange={(v) => s.setShortcut("openPanel", v)}
             />
           </div>
-          <div className="flex items-center justify-between gap-4">
+          <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
             <span className="text-[12px] text-secondary">
               Next account <kbd>Ctrl</kbd> <kbd>Opt</kbd> <kbd>⌘</kbd> <kbd>N</kbd>
             </span>
