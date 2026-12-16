@@ -23,6 +23,9 @@ async fn engine_run(
     args: Vec<String>,
     input: Option<String>,
 ) -> EngineResult {
+    if let Some(message) = denied_engine_command(&args) {
+        return EngineResult::fail(message);
+    }
     let resource_dir = app.path().resource_dir().ok();
     tauri::async_runtime::spawn_blocking(move || {
         let launch = engine::resolve_engine(resource_dir.as_deref());
@@ -30,6 +33,16 @@ async fn engine_run(
     })
     .await
     .unwrap_or_else(|error| EngineResult::fail(error.to_string()))
+}
+
+/// `usage-cookies` returns cookies, so the webview must never be able to ask for it through the
+/// generic command. Only `live_usage_fetch` runs it, inside Rust.
+fn denied_engine_command(args: &[String]) -> Option<&'static str> {
+    if args.first().map(String::as_str) == Some("usage-cookies") {
+        Some("usage-cookies runs only inside live_usage_fetch.")
+    } else {
+        None
+    }
 }
 
 /// Live usage of every account: the engine decrypts the cookies (`usage-cookies`) and Rust
@@ -135,6 +148,13 @@ fn show_main(app: &tauri::AppHandle) {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        // Single instance first: a second launch focuses this window and exits.
+        .plugin(
+            tauri_plugin_single_instance::Builder::new()
+                .dbus_id("com.himkit.claudeaccounts")
+                .callback(|app, _args, _cwd| show_main(app))
+                .build(),
+        )
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
@@ -193,4 +213,19 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn usage_cookies_is_denied_in_engine_run() {
+        assert_eq!(
+            denied_engine_command(&["usage-cookies".to_string()]),
+            Some("usage-cookies runs only inside live_usage_fetch.")
+        );
+        assert_eq!(denied_engine_command(&["status".to_string()]), None);
+        assert_eq!(denied_engine_command(&[]), None);
+    }
 }
