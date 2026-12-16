@@ -15,19 +15,65 @@ Commands:
   forget <account>            delete the saved login of an account
   recover                     finish or roll back a switch that stopped in the middle
   report [--app-setting k=v]  debug report as text, with no emails and no account IDs
-  uninstall                   remove the app, the login item and the CLI link (keeps saved logins and backups)
+  uninstall                   remove the CLI links (on macOS also the app and login item); keeps saved logins and backups
   help                        this text
 
 Used by the app (JSON, not documented): status, verify, save-login, tick, usage-cookies, remove, label, mine, not-mine, hide, unhide, pin, unpin, order, set, open-session, update-check, update-install
 
 <account> is a full account UUID or its first 8 characters.
 """
-import collections, contextlib, datetime, fcntl, functools, glob, hashlib, json, os, platform, plistlib, re, shutil, sqlite3, subprocess, sys, tempfile, time
+import collections, contextlib, datetime, functools, glob, hashlib, json, os, platform, plistlib, re, shutil, sqlite3, stat, subprocess, sys, tempfile, time
 
-HOME = os.path.expanduser("~")
-APP = os.environ.get("CLAUDE_APP_DIR", f"{HOME}/Library/Application Support/Claude")
+if os.name != "nt":
+    import fcntl
+
+# Text on stdout/stderr and in files is always UTF-8: the Windows locale code page
+# (cp1252, cp936, ...) cannot decode a UTF-8 config.json with non-ASCII text.
+for _stream in (sys.stdout, sys.stderr):
+    with contextlib.suppress(Exception):
+        if hasattr(_stream, "reconfigure"):
+            _stream.reconfigure(encoding="utf-8")
+
+IS_MAC = sys.platform == "darwin"
+IS_WIN = os.name == "nt"
+IS_LINUX = not IS_MAC and not IS_WIN
+PLATFORM_NAME = "macos" if IS_MAC else "windows" if IS_WIN else "linux"
+
+HOME = os.environ.get("HOME") or os.path.expanduser("~")
+
+
+def _default_app_dir():
+    if IS_MAC:
+        return f"{HOME}/Library/Application Support/Claude"
+    if IS_WIN:
+        appdata = os.environ.get("APPDATA") or os.path.join(HOME, "AppData", "Roaming")
+        return os.path.join(appdata, "Claude")
+    config = os.environ.get("XDG_CONFIG_HOME") or os.path.join(HOME, ".config")
+    return os.path.join(config, "Claude")
+
+
+def _default_base_dir():
+    if IS_MAC:
+        return f"{HOME}/Library/Application Support/Claude Account Switcher"
+    if IS_WIN:
+        appdata = os.environ.get("APPDATA") or os.path.join(HOME, "AppData", "Roaming")
+        return os.path.join(appdata, "Claude Account Switcher")
+    data = os.environ.get("XDG_DATA_HOME") or os.path.join(HOME, ".local", "share")
+    return os.path.join(data, "claude-account-switcher")
+
+
+def _default_claude_bin():
+    if IS_MAC:
+        return "/Applications/Claude.app/Contents/MacOS/Claude"
+    if IS_WIN:
+        local = os.environ.get("LOCALAPPDATA") or os.path.join(HOME, "AppData", "Local")
+        return os.path.join(local, "AnthropicClaude", "claude.exe")
+    return shutil.which("claude") or "claude"
+
+
+APP = os.environ.get("CLAUDE_APP_DIR", _default_app_dir())
 SESS = os.path.join(APP, "claude-code-sessions")
-BASE = os.environ.get("CLAUDE_SWITCH_HOME", f"{HOME}/Library/Application Support/Claude Account Switcher")
+BASE = os.environ.get("CLAUDE_SWITCH_HOME", _default_base_dir())
 PROFILES = os.path.join(BASE, "profiles")
 SETTINGS = os.path.join(BASE, "settings.json")
 LOG = os.path.join(BASE, "switch.log")
@@ -35,19 +81,20 @@ JOURNAL = os.path.join(BASE, "journal.json")
 LAST_STATE = os.path.join(BASE, "last-state")
 INFO_PLIST = os.environ.get("CLAUDE_INFO_PLIST", "/Applications/Claude.app/Contents/Info.plist")
 # Claude versions on which a full switch was checked by hand. Versions that pass `verify`
-# are added to settings["verifiedVersions"] automatically.
+# are added to settings["verifiedVersions"] automatically (per platform off macOS).
 TESTED_VERSIONS = ["4.23118.0"]
+VERSIONS_KEY = "verifiedVersions" if IS_MAC else f"verifiedVersions.{PLATFORM_NAME}"
 BACKUPS = os.environ.get("CLAUDE_SWITCH_BACKUPS", f"{HOME}/Backups/claude-sessions")
-OLD_LABELS = f"{HOME}/.claude/account-labels.txt"
-CLI_JSON = f"{HOME}/.claude.json"
+OLD_LABELS = os.path.join(HOME, ".claude", "account-labels.txt")
+CLI_JSON = os.path.join(HOME, ".claude.json")
 TEST = bool(os.environ.get("CLAUDE_SWITCH_TEST"))
-CLAUDE_BIN = "/Applications/Claude.app/Contents/MacOS/Claude"
+CLAUDE_BIN = os.environ.get("CLAUDE_SWITCH_CLAUDE_BIN") or _default_claude_bin()
 BUNDLE_ID = "com.anthropic.claudefordesktop"
 REPO = os.environ.get("CLAUDE_ACCOUNTS_REPO", "himkit/claude-accounts")
 # Updates: the public GitHub API with curl (no sign-in). gh is only a fallback.
 # CLAUDE_ACCOUNTS_API is a test seam: tests point it to a file:// folder.
 API = os.environ.get("CLAUDE_ACCOUNTS_API", "https://api.github.com").rstrip("/")
-CURL = "/usr/bin/curl"
+CURL = shutil.which("curl") or ("curl.exe" if IS_WIN else "/usr/bin/curl")
 # Fallback when the API fails (rate limit: 60 requests each hour per IP with no sign-in):
 # the normal github.com release links. Also a test seam.
 WEB = os.environ.get("CLAUDE_ACCOUNTS_WEB", "https://github.com").rstrip("/")
@@ -55,7 +102,7 @@ WEB = os.environ.get("CLAUDE_ACCOUNTS_WEB", "https://github.com").rstrip("/")
 USAGE_COOKIES = ["sessionKey", "sessionKeyV3", "lastActiveOrg", "cf_clearance", "__cf_bm", "anthropic-device-id",
                  "routingHint", "__Host-ant_trusted_device"]
 CURL_PROTO = "=https,file" if "file://" in API + WEB else "=https"
-GH = os.environ.get("CLAUDE_SWITCH_GH") or shutil.which("gh", path="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin") or "gh"
+GH = os.environ.get("CLAUDE_SWITCH_GH") or shutil.which("gh") or "gh"
 
 LOGIN_FILES = ["Cookies", "Cookies-journal"]
 LOGIN_DIRS = ["Local Storage", "Session Storage", "IndexedDB", "WebStorage"]
@@ -70,7 +117,8 @@ DEFAULTS = {"syncOnSwitch": False, "autoSaveLogins": True, "dailyBackup": True,
             "liveUsage": False}
 LIST_KEYS = ("hidden", "labels", "owned", "order", "pinned")
 
-os.umask(0o077)
+if os.name != "nt":
+    os.umask(0o077)  # Windows has no umask: profiles under %APPDATA% inherit the user's private ACL
 os.makedirs(PROFILES, exist_ok=True)
 
 
@@ -84,11 +132,132 @@ class Busy(Fail):
 
 # ---------- small helpers ----------
 
+def long_path(path):
+    """Windows extended-length path (\\\\?\\...) when the path is long; other platforms unchanged."""
+    if not IS_WIN or not path:
+        return path
+    p = os.path.abspath(path)
+    if len(p) < 240 or p.startswith("\\\\?\\"):
+        return path
+    if p.startswith("\\\\"):
+        return "\\\\?\\UNC\\" + p[2:]
+    return "\\\\?\\" + p
+
+
+def _make_writable(path):
+    try:
+        mode = os.stat(path).st_mode
+        if stat.S_ISDIR(mode):
+            os.chmod(path, mode | stat.S_IRWXU)
+        else:
+            os.chmod(path, mode | stat.S_IRUSR | stat.S_IWUSR | stat.S_IREAD | stat.S_IWRITE)
+    except OSError:
+        pass
+
+
+def _make_tree_writable(path):
+    _make_writable(path)
+    for dp, dns, fns in os.walk(path):
+        for name in dns + fns:
+            _make_writable(os.path.join(dp, name))
+
+
+def _rmtree_onerror(func, path, exc_info):
+    _make_writable(path)
+    func(path)
+
+
+def remove_path(path):
+    """Delete a file, link or folder. Retries on Windows locks (AV, indexers, Claude), clears a
+    read-only bit, then raises Fail rather than leaving a silent half delete."""
+    p = long_path(path)
+    if not os.path.lexists(p):
+        return
+
+    def once():
+        if os.path.isdir(p) and not os.path.islink(p):
+            if os.path.lexists(p):
+                shutil.rmtree(p, onerror=_rmtree_onerror)
+        elif os.path.lexists(p):
+            os.unlink(p)
+
+    for i in range(6):
+        try:
+            once()
+            return
+        except FileNotFoundError:
+            return
+        except OSError:
+            time.sleep(min(1.0, 0.05 * (2 ** i)))
+    if os.path.isdir(p) and not os.path.islink(p):
+        _make_tree_writable(p)
+    else:
+        _make_writable(p)
+    try:
+        once()
+    except FileNotFoundError:
+        return
+    except OSError as e:
+        raise Fail(f"Cannot remove {path}: {e}")
+
+
+def copy_file(src, dst, preserve=True):
+    """Copy one file, retrying on Windows sharing violations, then Fail."""
+    s, d = long_path(src), long_path(dst)
+    copy = shutil.copy2 if preserve else shutil.copyfile
+
+    def once():
+        if os.path.isdir(d) and not os.path.islink(d):
+            remove_path(d)
+        copy(s, d)
+
+    last = None
+    for i in range(5):
+        try:
+            once()
+            return
+        except OSError as e:
+            if isinstance(e, FileNotFoundError):
+                raise Fail(f"Cannot copy {src} to {dst}: {e}")
+            last = e
+            time.sleep(min(1.0, 0.05 * (2 ** i)))
+    try:
+        _make_writable(d)
+        once()
+    except OSError as e:
+        raise Fail(f"Cannot copy {src} to {dst}: {e}")
+
+
+def replace_path(src, dst, what="Replace file"):
+    """os.replace with retries: on Windows a concurrent reader (status) may hold the file."""
+    s, d = long_path(src), long_path(dst)
+    for i in range(6):
+        try:
+            os.replace(s, d)
+            return
+        except OSError:
+            time.sleep(min(1.0, 0.05 * (2 ** i)))
+    with contextlib.suppress(OSError):
+        _make_writable(d)
+    try:
+        os.replace(s, d)
+    except OSError as e:
+        raise Fail(f"{what}: {e}")
+
+
+def sqlite_uri(path, query):
+    """file: URI of a SQLite database. Windows needs an absolute file:///C:/... URI."""
+    if IS_WIN:
+        from pathlib import Path
+        return Path(path).as_uri() + "?" + query
+    return f"file:{path}?{query}"
+
+
 def log(msg):
     try:
         if os.path.exists(LOG) and os.path.getsize(LOG) > 1_000_000:
             os.replace(LOG, LOG + ".1")
-        with open(LOG, "a") as f:
+        with open(LOG, "a", encoding="utf-8", errors="replace") as f:
             f.write(f"{datetime.datetime.now():%F %T} {msg}\n")
     except OSError:
         pass
@@ -96,17 +265,20 @@ def log(msg):
 
 def read_json(path, default=None):
     try:
-        with open(path) as f:
+        with open(long_path(path), encoding="utf-8") as f:
             return json.load(f)
     except (OSError, ValueError):
         return default
 
 
-def write_json(path, data):
+def write_json(path, data, fsync=False):
     tmp = path + ".tmp"
-    with open(tmp, "w") as f:
+    with open(long_path(tmp), "w", encoding="utf-8") as f:
         json.dump(data, f, indent=2)
-    os.replace(tmp, path)
+        if fsync:
+            f.flush()
+            os.fsync(f.fileno())
+    replace_path(tmp, path, what=f"Cannot write {path}")
 
 
 def settings():
@@ -122,10 +294,11 @@ def settings():
     s["order"] = list(s.get("order") or [])
     s["pinned"] = list(s.get("pinned") or [])
     if os.path.exists(OLD_LABELS) and not s.get("importedV1Labels"):  # names from version 1
-        for line in open(OLD_LABELS):
-            p = line.rstrip("\n").split(" ", 1)
-            if len(p) == 2 and p[1].strip():
-                s["labels"].setdefault(p[0], p[1].strip())
+        with open(OLD_LABELS, encoding="utf-8", errors="replace") as old:
+            for line in old:
+                p = line.rstrip("\n").split(" ", 1)
+                if len(p) == 2 and p[1].strip():
+                    s["labels"].setdefault(p[0], p[1].strip())
         s["importedV1Labels"] = True
         write_json(SETTINGS, s)
     return s
@@ -135,9 +308,35 @@ def save_settings(s):
     write_json(SETTINGS, s)
 
 
+def real_home():
+    """The user's real home folder (test mode must not run against it)."""
+    if IS_WIN:
+        try:
+            import ctypes
+            buf = ctypes.create_unicode_buffer(1024)
+            shell32 = ctypes.WinDLL("shell32", use_last_error=True)
+            shell32.SHGetFolderPathW.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p,
+                                                 ctypes.c_uint, ctypes.c_wchar_p]
+            shell32.SHGetFolderPathW.restype = ctypes.c_long
+            if shell32.SHGetFolderPathW(None, 0x28, None, 0, buf) == 0 and buf.value:  # CSIDL_PROFILE
+                return buf.value
+        except Exception:
+            pass
+        user = os.environ.get("USERNAME")
+        if user:
+            return os.path.join(os.environ.get("SystemDrive", "C:"), "Users", user)
+        return os.path.expanduser("~")
+    import pwd
+    return pwd.getpwuid(os.getuid()).pw_dir
+
+
+def _lock_file():
+    return os.path.join(BASE, "lock")
+
+
 @contextlib.contextmanager
-def lock():
-    f = open(os.path.join(BASE, "lock"), "w")
+def _lock_posix():
+    f = open(_lock_file(), "w")
     try:
         fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
@@ -149,15 +348,74 @@ def lock():
         f.close()
 
 
-def lock_held():
-    """True while another engine process holds the lock (a switch is running now)."""
+@contextlib.contextmanager
+def _lock_windows():
+    import msvcrt
+    fd = None
     try:
-        with open(os.path.join(BASE, "lock"), "w") as f:
+        # No truncate: open(O_RDWR|O_CREAT), lock one byte at offset 0.
+        fd = os.open(_lock_file(), os.O_RDWR | os.O_CREAT | getattr(os, "O_BINARY", 0), 0o600)
+        if os.fstat(fd).st_size < 1:
+            os.write(fd, b"\0")
+        os.lseek(fd, 0, os.SEEK_SET)
+        msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+    except OSError:
+        if fd is not None:
+            with contextlib.suppress(OSError):
+                os.close(fd)
+        raise Busy("Another switch is running. Wait for it to finish.")
+    try:
+        yield
+    finally:
+        with contextlib.suppress(OSError):
+            os.lseek(fd, 0, os.SEEK_SET)
+            msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+        with contextlib.suppress(OSError):
+            os.close(fd)
+
+
+def lock():
+    return _lock_windows() if IS_WIN else _lock_posix()
+
+
+def _lock_held_posix():
+    try:
+        with open(_lock_file(), "w") as f:
             fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
             fcntl.flock(f, fcntl.LOCK_UN)
         return False
     except BlockingIOError:
         return True
+
+
+def _lock_held_windows():
+    import msvcrt
+    try:
+        fd = os.open(_lock_file(), os.O_RDWR | os.O_CREAT | getattr(os, "O_BINARY", 0), 0o600)
+    except OSError:
+        return False
+    try:
+        if os.fstat(fd).st_size < 1:
+            os.write(fd, b"\0")
+        os.lseek(fd, 0, os.SEEK_SET)
+        try:
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+        except OSError:
+            return True
+        with contextlib.suppress(OSError):
+            msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+        return False
+    finally:
+        with contextlib.suppress(OSError):
+            os.close(fd)
+
+
+def lock_held():
+    """True while another engine process holds the lock (a switch is running now)."""
+    try:
+        return _lock_held_windows() if IS_WIN else _lock_held_posix()
+    except OSError:
+        return False
 
 
 def account_dirs():
@@ -203,7 +461,7 @@ def checkpoint(step, **extra):
     j = read_json(JOURNAL, {}) or {}
     j.update(extra)
     j["step"], j["at"] = step, time.time()
-    write_json(JOURNAL, j)
+    write_json(JOURNAL, j, fsync=True)
     log(f"journal: {j.get('op')} {step}")
     crash_point(step)
 
@@ -224,7 +482,7 @@ def end_journal():
 
 # ---------- version and layout guard ----------
 
-def claude_version():
+def _macos_claude_version():
     try:
         with open(INFO_PLIST, "rb") as f:
             return plistlib.load(f).get("CFBundleShortVersionString", "")
@@ -232,8 +490,79 @@ def claude_version():
         return ""
 
 
+def _windows_file_version(exe):
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class VS_FIXEDFILEINFO(ctypes.Structure):
+            _fields_ = [("dwSignature", wintypes.DWORD), ("dwStrucVersion", wintypes.DWORD),
+                        ("dwFileVersionMS", wintypes.DWORD), ("dwFileVersionLS", wintypes.DWORD),
+                        ("dwProductVersionMS", wintypes.DWORD), ("dwProductVersionLS", wintypes.DWORD),
+                        ("dwFileFlagsMask", wintypes.DWORD), ("dwFileFlags", wintypes.DWORD),
+                        ("dwFileOS", wintypes.DWORD), ("dwFileType", wintypes.DWORD),
+                        ("dwFileSubtype", wintypes.DWORD), ("dwFileDateMS", wintypes.DWORD),
+                        ("dwFileDateLS", wintypes.DWORD)]
+
+        version = ctypes.WinDLL("version")
+        version.GetFileVersionInfoSizeW.argtypes = [wintypes.LPCWSTR, ctypes.c_void_p]
+        version.GetFileVersionInfoSizeW.restype = wintypes.DWORD
+        version.GetFileVersionInfoW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p]
+        version.GetFileVersionInfoW.restype = wintypes.BOOL
+        version.VerQueryValueW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR,
+                                           ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(wintypes.UINT)]
+        version.VerQueryValueW.restype = wintypes.BOOL
+        size = version.GetFileVersionInfoSizeW(exe, None)
+        if not size:
+            return ""
+        buf = ctypes.create_string_buffer(size)
+        buf_ptr = ctypes.cast(buf, ctypes.c_void_p)
+        if not version.GetFileVersionInfoW(exe, 0, size, buf_ptr):
+            return ""
+        ptr = ctypes.c_void_p()
+        length = wintypes.UINT()
+        if not version.VerQueryValueW(buf_ptr, "\\", ctypes.byref(ptr), ctypes.byref(length)) or not ptr.value:
+            return ""
+        info = ctypes.cast(ptr, ctypes.POINTER(VS_FIXEDFILEINFO)).contents
+        ms, ls = info.dwProductVersionMS, info.dwProductVersionLS
+        if not ms and not ls:
+            ms, ls = info.dwFileVersionMS, info.dwFileVersionLS
+        if not ms and not ls:
+            return ""
+        return f"{ms >> 16}.{ms & 0xFFFF}.{ls >> 16}.{ls & 0xFFFF}"
+    except Exception:
+        return ""
+
+
+def _windows_claude_version():
+    exe = CLAUDE_BIN
+    if exe and os.path.isfile(exe) and exe.lower().endswith(".exe"):
+        return _windows_file_version(exe) or "unknown"
+    return "unknown"
+
+
+def _linux_claude_version():
+    if shutil.which("dpkg-query"):
+        try:
+            r = subprocess.run(["dpkg-query", "-W", "-f=${Version}", "claude-desktop"],
+                               capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10)
+            if r.returncode == 0 and r.stdout.strip():
+                return r.stdout.strip()
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    return "unknown"
+
+
+def claude_version():
+    if IS_MAC:
+        return _macos_claude_version()
+    if IS_WIN:
+        return _windows_claude_version()
+    return _linux_claude_version()
+
+
 def tested_versions(s=None):
-    return sorted(set(TESTED_VERSIONS) | set((s or settings()).get("verifiedVersions") or []))
+    return sorted(set(TESTED_VERSIONS) | set((s or settings()).get(VERSIONS_KEY) or []))
 
 
 def layout_problems():
@@ -250,7 +579,7 @@ def layout_problems():
     cookies = os.path.join(APP, "Cookies")
     if os.path.exists(cookies):
         try:
-            con = sqlite3.connect(f"file:{cookies}?immutable=1", uri=True)
+            con = sqlite3.connect(sqlite_uri(cookies, "immutable=1"), uri=True)
             cols = {r[1] for r in con.execute("pragma table_info(cookies)")}
             con.close()
             if not {"host_key", "name"} <= cols:
@@ -283,14 +612,120 @@ def current_account():
     return (read_json(os.path.join(APP, "config.json"), {}) or {}).get("lastKnownAccountUuid") or ""
 
 
-def claude_running():
-    if TEST:
-        return os.path.exists(os.path.join(APP, ".running"))
-    out = subprocess.run(["ps", "-axo", "comm"], capture_output=True, text=True).stdout
+def _macos_claude_running():
+    out = subprocess.run(["ps", "-axo", "comm"], capture_output=True, text=True,
+                         encoding="utf-8", errors="replace").stdout
     return CLAUDE_BIN in out.splitlines()
 
 
+def _claude_process_name():
+    name = os.path.basename(CLAUDE_BIN).strip()
+    return name or "claude"
+
+
+def _linux_claude_pids():
+    name = _claude_process_name()
+    try:
+        out = subprocess.run(["ps", "-eo", "pid=,comm="], capture_output=True, text=True,
+                             encoding="utf-8", errors="replace", timeout=10).stdout
+        pids = []
+        for line in out.splitlines():
+            parts = line.strip().split(None, 1)
+            if len(parts) == 2 and os.path.basename(parts[1])[:15] == name[:15]:
+                with contextlib.suppress(ValueError):
+                    pids.append(int(parts[0]))
+        return pids
+    except (OSError, subprocess.TimeoutExpired):
+        try:
+            r = subprocess.run(["pgrep", "-x", name[:15]], capture_output=True, text=True,
+                               encoding="utf-8", errors="replace", timeout=10)
+            return [int(x) for x in r.stdout.split() if x.isdigit()]
+        except (OSError, subprocess.TimeoutExpired):
+            return []
+
+
+def _linux_claude_running():
+    return bool(_linux_claude_pids())
+
+
+def _windows_claude_image():
+    name = os.path.basename(CLAUDE_BIN).strip() or "Claude.exe"
+    return name if name.lower().endswith(".exe") else name + ".exe"
+
+
+def _windows_claude_running():
+    image = _windows_claude_image()
+    try:
+        r = subprocess.run(["tasklist", "/FI", f"IMAGENAME eq {image}", "/NH"], capture_output=True, text=True,
+                           encoding="utf-8", errors="replace", timeout=20)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return image.lower() in (r.stdout or "").lower()
+
+
+def claude_running():
+    if TEST:
+        return os.path.exists(os.path.join(APP, ".running"))
+    if IS_MAC:
+        return _macos_claude_running()
+    if IS_WIN:
+        return _windows_claude_running()
+    return _linux_claude_running()
+
+
 QUIT_WAIT = 90  # seconds; Claude may ask the user to confirm the quit
+
+
+def _did_not_quit():
+    return Fail(f"Claude did not quit within {QUIT_WAIT} seconds. Claude may be asking you to confirm the quit, "
+                "or a task is still running in it (for example, a command started from Claude itself). "
+                "Answer Claude's dialog or finish the task, then switch again. Nothing was changed.")
+
+
+def _quit_macos():
+    subprocess.run(["osascript", "-e", f'tell application id "{BUNDLE_ID}" to quit'], capture_output=True)
+    for _ in range(QUIT_WAIT * 2):
+        if not claude_running():
+            time.sleep(1)
+            return
+        time.sleep(0.5)
+    raise _did_not_quit()
+
+
+def _quit_linux():
+    import signal
+    for pid in _linux_claude_pids():
+        with contextlib.suppress(OSError):
+            os.kill(pid, signal.SIGTERM)
+    for _ in range(QUIT_WAIT * 2):
+        if not claude_running():
+            time.sleep(1)
+            return
+        time.sleep(0.5)
+    for pid in _linux_claude_pids():  # still running after QUIT_WAIT: SIGKILL
+        with contextlib.suppress(OSError):
+            os.kill(pid, signal.SIGKILL)
+    for _ in range(40):
+        if not claude_running():
+            return
+        time.sleep(0.5)
+    raise _did_not_quit()
+
+
+def _quit_windows():
+    image = _windows_claude_image()
+    subprocess.run(["taskkill", "/IM", image], capture_output=True)
+    for _ in range(QUIT_WAIT * 2):
+        if not claude_running():
+            time.sleep(1)
+            return
+        time.sleep(0.5)
+    subprocess.run(["taskkill", "/F", "/IM", image], capture_output=True)
+    for _ in range(40):
+        if not claude_running():
+            return
+        time.sleep(0.5)
+    raise _did_not_quit()
 
 
 def quit_claude():
@@ -298,15 +733,12 @@ def quit_claude():
         raise Fail("Claude did not quit (test).")
     if TEST or not claude_running():
         return
-    subprocess.run(["osascript", "-e", f'tell application id "{BUNDLE_ID}" to quit'], capture_output=True)
-    for _ in range(QUIT_WAIT * 2):
-        if not claude_running():
-            time.sleep(1)
-            return
-        time.sleep(0.5)
-    raise Fail(f"Claude did not quit within {QUIT_WAIT} seconds. Claude may be asking you to confirm the quit, "
-               "or a task is still running in it (for example, a command started from Claude itself). "
-               "Answer Claude's dialog or finish the task, then switch again. Nothing was changed.")
+    if IS_MAC:
+        _quit_macos()
+    elif IS_WIN:
+        _quit_windows()
+    else:
+        _quit_linux()
 
 
 def quit_or_cancel():
@@ -322,14 +754,19 @@ def quit_or_cancel():
 def open_claude(url=None):
     if TEST:
         return
-    subprocess.run(["open", url] if url else ["open", "-b", BUNDLE_ID])
+    if IS_MAC:
+        subprocess.run(["open", url] if url else ["open", "-b", BUNDLE_ID])
+    elif IS_WIN:
+        getattr(os, "startfile")(url or "claude://")
+    else:
+        subprocess.run(["xdg-open", url or "claude://"])
 
 
 def cookie_has_session(path):
     if not os.path.exists(path):
         return False
     try:
-        con = sqlite3.connect(f"file:{path}?immutable=1", uri=True)
+        con = sqlite3.connect(sqlite_uri(path, "immutable=1"), uri=True)
         n = con.execute("select count(*) from cookies where host_key like '%claude.ai' and name='sessionKey'").fetchone()[0]
         con.close()
         return n > 0
@@ -344,55 +781,107 @@ def has_login(app=APP):
 
 # ---------- saving and loading a login ----------
 
+def _copytree(src, dest, ignore_lock=True, attempts=3):
+    """Copy a folder tree with dirs_exist_ok and a few retries on Windows locks."""
+    last = None
+    for i in range(attempts):
+        try:
+            shutil.copytree(long_path(src), long_path(dest), symlinks=True,
+                            ignore=shutil.ignore_patterns("LOCK") if ignore_lock else None,
+                            ignore_dangling_symlinks=True, dirs_exist_ok=True)
+            return
+        except (OSError, shutil.Error) as e:
+            last = e
+            time.sleep(0.1 * (i + 1))
+    raise last
+
+
 def save_login(dest, mode):
     """Copy the login of the desktop app into folder `dest`. mode: switch | auto | signin."""
     live = mode in ("auto", "signin")  # Claude may be running
     tmp = dest + ".tmp"
-    shutil.rmtree(tmp, ignore_errors=True)
-    os.makedirs(tmp)
-    for f in LOGIN_FILES:
-        src = os.path.join(APP, f)
-        if not os.path.exists(src):
-            continue
-        if live and f == "Cookies":  # consistent copy while Claude writes to it
-            s = sqlite3.connect(f"file:{src}?mode=ro", uri=True)
-            d = sqlite3.connect(os.path.join(tmp, f))
-            s.backup(d)
-            d.close(); s.close()
-        elif not (live and f.endswith("-journal")):
-            shutil.copy2(src, tmp)
-    for d in LOGIN_DIRS:
-        src = os.path.join(APP, d)
-        if os.path.isdir(src):
-            shutil.copytree(src, os.path.join(tmp, d), symlinks=True,
-                            ignore=shutil.ignore_patterns("LOCK"), ignore_dangling_symlinks=True,
-                            dirs_exist_ok=True)
-    cfg = read_json(os.path.join(APP, "config.json"), {}) or {}
-    write_json(os.path.join(tmp, "config-keys.json"), {k: cfg[k] for k in CONFIG_KEYS if k in cfg})
-    write_json(os.path.join(tmp, "meta.json"), {"savedAt": time.time(), "mode": mode})
-    shutil.rmtree(dest, ignore_errors=True)
-    os.replace(tmp, dest)
+    with contextlib.suppress(Fail):
+        remove_path(tmp)
+    os.makedirs(long_path(tmp), exist_ok=True)
+    try:
+        for f in LOGIN_FILES:
+            src = os.path.join(APP, f)
+            if not os.path.exists(src):
+                continue
+            if live and f == "Cookies":  # consistent copy while Claude writes to it
+                s = sqlite3.connect(sqlite_uri(src, "mode=ro"), uri=True)
+                d = sqlite3.connect(os.path.join(tmp, f))
+                s.backup(d)
+                d.close(); s.close()
+            elif not (live and f.endswith("-journal")):
+                copy_file(src, os.path.join(tmp, f))
+        for d in LOGIN_DIRS:
+            src = os.path.join(APP, d)
+            if os.path.isdir(src):
+                _copytree(src, os.path.join(tmp, d), ignore_lock=True)
+        cfg = read_json(os.path.join(APP, "config.json"), {}) or {}
+        write_json(os.path.join(tmp, "config-keys.json"), {k: cfg[k] for k in CONFIG_KEYS if k in cfg})
+        write_json(os.path.join(tmp, "meta.json"), {"savedAt": time.time(), "mode": mode})
+    except (OSError, shutil.Error, sqlite3.Error) as e:
+        with contextlib.suppress(Fail):
+            remove_path(tmp)
+        raise Fail(f"Could not save the login. Nothing was changed: {e}")
+    old = dest + ".old"
+    with contextlib.suppress(Fail):
+        remove_path(old)
+    moved_old = False
+    if os.path.lexists(dest):
+        try:
+            replace_path(dest, old, what="Cannot move the old login aside")
+            moved_old = True
+        except Fail:
+            with contextlib.suppress(Fail):
+                remove_path(tmp)
+            raise
+    try:
+        replace_path(tmp, dest, what="Cannot store the saved login")
+    except Fail:
+        if moved_old and not os.path.lexists(dest):
+            with contextlib.suppress(Fail):
+                replace_path(old, dest)
+        with contextlib.suppress(Fail):
+            remove_path(tmp)
+        raise
+    if moved_old:
+        with contextlib.suppress(Fail):
+            remove_path(old)
 
 
 def load_login(src):
     """Replace the login of the desktop app with the one in `src` (None = signed out)."""
+    path = long_path(os.path.join(APP, "config.json"))
+    # Parse config.json BEFORE deleting anything: a config the engine cannot read must not be
+    # replaced with an empty one (recover() rolls back through here, without guard()).
+    cfg = {}
+    if os.path.exists(path):
+        try:
+            with open(path, encoding="utf-8") as f:
+                cfg = json.load(f)
+        except (OSError, ValueError) as e:
+            raise Fail(f"Claude's config.json cannot be read ({e}). Nothing was changed.")
+        if not isinstance(cfg, dict):
+            raise Fail("Claude's config.json is not a JSON object. Nothing was changed.")
     for f in LOGIN_FILES:
-        with contextlib.suppress(FileNotFoundError):
-            os.remove(os.path.join(APP, f))
+        remove_path(os.path.join(APP, f))
     for d in LOGIN_DIRS:
-        shutil.rmtree(os.path.join(APP, d), ignore_errors=True)
+        remove_path(os.path.join(APP, d))
     crash_point("mid-load")
     keys = {}
     if src:
         for f in LOGIN_FILES:
             if os.path.exists(os.path.join(src, f)):
-                shutil.copy2(os.path.join(src, f), APP)
+                copy_file(os.path.join(src, f), os.path.join(APP, f))
         for d in LOGIN_DIRS:
             if os.path.isdir(os.path.join(src, d)):
-                shutil.copytree(os.path.join(src, d), os.path.join(APP, d), symlinks=True)
+                _copytree(os.path.join(src, d), os.path.join(APP, d), ignore_lock=False)
         keys = read_json(os.path.join(src, "config-keys.json"), {}) or {}
-    path = os.path.join(APP, "config.json")
-    cfg = read_json(path, {}) or {}
+        if not isinstance(keys, dict):
+            raise Fail("The saved login has invalid config keys.")
     for k in CONFIG_KEYS:
         cfg.pop(k, None)
     cfg.update(keys)
@@ -464,11 +953,11 @@ def sync_sessions(dry=False):
                     if p != src and os.path.getmtime(p) < m - 1:
                         n += 1
                         if not dry:
-                            shutil.copy2(src, p)
+                            copy_file(src, p)
             elif name[len("local_"):-len(".json")] not in deleted:
                 n += 1
                 if not dry:
-                    shutil.copy2(src, os.path.join(target, name))
+                    copy_file(src, os.path.join(target, name))
         changes[a] = n
     total = sum(changes.values())
     log(f"sync: {total} changes in {sum(1 for v in changes.values() if v)} accounts{' (dry run)' if dry else ''}")
@@ -746,10 +1235,33 @@ def limit_hits(days=8):
     return out
 
 
-def decrypt_cookies(db, password):
+def _cryptography():
+    """Lazy import so macOS keeps working without the cryptography package."""
+    try:
+        from cryptography.hazmat.primitives import padding
+        from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+    except ImportError as e:
+        raise ValueError(f"cryptography package is required: {e}")
+    return Cipher, algorithms, modes, padding
+
+
+def _aes_cbc_decrypt(key, iv, data):
+    Cipher, algorithms, modes, padding = _cryptography()
+    decryptor = Cipher(algorithms.AES(key), modes.CBC(iv)).decryptor()
+    padded = decryptor.update(data) + decryptor.finalize()
+    unpad = padding.PKCS7(128).unpadder()
+    try:
+        return unpad.update(padded) + unpad.finalize()
+    except ValueError:
+        raise ValueError("bad padding")
+
+
+def decrypt_cookies_macos(db, password):
     """{name: value} of the claude.ai cookies in a COPY of a Chromium cookie database.
     Values are "v10": AES-128-CBC with a PBKDF2 key of the Claude Safe Storage password; database
     version 24 puts a 32-byte hash of the host in front. Raises ValueError when nothing decrypts."""
+    if not password:
+        raise ValueError("no password")
     key = hashlib.pbkdf2_hmac("sha1", password.encode(), b"saltysalt", 1003, 16)
     with tempfile.TemporaryDirectory() as tmp:
         copy = os.path.join(tmp, "Cookies")
@@ -774,11 +1286,174 @@ def decrypt_cookies(db, password):
     return out
 
 
-def usage_cookies(password):
+@functools.lru_cache(maxsize=None)
+def keyring_password():
+    """The Linux keyring secret for v11 Chromium cookies, or None (secret-tool can hang without D-Bus)."""
+    deadline = time.time() + 5  # total: secret-tool hangs without D-Bus
+    for args in (["secret-tool", "lookup", "application", "claude"],
+                 ["secret-tool", "lookup", "xdg:schema", "chrome_libsecret_os_crypt_password_v2",
+                  "application", "claude"]):
+        remaining = deadline - time.time()
+        if remaining <= 0:
+            break
+        try:
+            r = subprocess.run(args, capture_output=True, text=True, encoding="utf-8",
+                               errors="replace", timeout=remaining)
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+        if r.returncode == 0 and r.stdout.strip():
+            return r.stdout.strip()
+    return None
+
+
+def decrypt_cookies_linux(db):
+    """Linux Chromium cookies: PBKDF2-HMAC-SHA1 with salt "saltysalt", 1 iteration, 16-byte key,
+    AES-128-CBC, IV 16 spaces. "v10" uses the password "peanuts"; "v11" the keyring secret
+    (falling back to "peanuts"). Database version 24 puts a 32-byte hash of the host in front."""
+    with tempfile.TemporaryDirectory() as tmp:
+        copy = os.path.join(tmp, "Cookies")
+        shutil.copy2(db, copy)
+        con = sqlite3.connect(copy)
+        try:
+            version = int(dict(con.execute("select key, value from meta")).get("version", 0))
+            rows = con.execute("select name, encrypted_value from cookies where host_key like '%claude.ai'").fetchall()
+        finally:
+            con.close()
+    out, keys = {}, {}
+    for name, blob in rows:
+        if not isinstance(blob, bytes) or blob[:3] not in (b"v10", b"v11"):
+            continue
+        prefix = blob[:3]
+        if prefix not in keys:
+            pw = (keyring_password() or "peanuts") if prefix == b"v11" else "peanuts"
+            keys[prefix] = hashlib.pbkdf2_hmac("sha1", pw.encode(), b"saltysalt", 1, 16)
+        try:
+            plain = _aes_cbc_decrypt(keys[prefix], b" " * 16, blob[3:])
+        except ValueError:
+            continue
+        if version >= 24:
+            if len(plain) < 32:
+                continue
+            plain = plain[32:]
+        with contextlib.suppress(UnicodeDecodeError):
+            out[name] = plain.decode("utf-8")
+    if rows and not out:
+        raise ValueError("no cookie decrypts")
+    return out
+
+
+def _dpapi_unprotect(data):
+    """Decrypt a DPAPI blob (the Windows Local State os_crypt key) with CryptUnprotectData."""
+    if not IS_WIN:
+        raise ValueError("DPAPI is only available on Windows")
+    import ctypes
+    from ctypes import wintypes
+
+    class DATA_BLOB(ctypes.Structure):
+        _fields_ = [("cbData", wintypes.DWORD), ("pbData", ctypes.POINTER(ctypes.c_char))]
+
+    buf = ctypes.create_string_buffer(data, len(data))
+    in_blob = DATA_BLOB(len(data), ctypes.cast(buf, ctypes.POINTER(ctypes.c_char)))
+    out_blob = DATA_BLOB()
+    crypt32 = ctypes.WinDLL("crypt32", use_last_error=True)
+    crypt32.CryptUnprotectData.argtypes = [ctypes.POINTER(DATA_BLOB), ctypes.c_void_p,
+                                           ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
+                                           wintypes.DWORD, ctypes.POINTER(DATA_BLOB)]
+    crypt32.CryptUnprotectData.restype = wintypes.BOOL
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.LocalFree.argtypes = [ctypes.c_void_p]
+    kernel32.LocalFree.restype = ctypes.c_void_p
+    if not crypt32.CryptUnprotectData(ctypes.byref(in_blob), None, None, None, None, 0, ctypes.byref(out_blob)):
+        raise ValueError(f"DPAPI decrypt failed: {ctypes.get_last_error()}")
+    try:
+        return ctypes.string_at(out_blob.pbData, out_blob.cbData)
+    finally:
+        kernel32.LocalFree(ctypes.cast(out_blob.pbData, ctypes.c_void_p))
+
+
+def windows_local_state_key(local_state=None):
+    """The AES-256-GCM key from Claude's Local State (os_crypt.encrypted_key, DPAPI)."""
+    local_state = local_state or os.path.join(APP, "Local State")
+    data = read_json(local_state)
+    oc = data.get("os_crypt") if isinstance(data, dict) else None
+    if not isinstance(oc, dict):
+        raise ValueError("Local State has no os_crypt")
+    if oc.get("app_bound_encrypted_key") and not oc.get("encrypted_key"):
+        raise ValueError("decrypt-app-bound")
+    enc = oc.get("encrypted_key")
+    if not isinstance(enc, str) or not enc:
+        if oc.get("app_bound_encrypted_key"):
+            raise ValueError("decrypt-app-bound")
+        raise ValueError("Local State has no encrypted_key")
+    import base64
+    raw = base64.b64decode(enc)
+    if raw[:5] != b"DPAPI":
+        raise ValueError("encrypted_key has no DPAPI prefix")
+    key = _dpapi_unprotect(raw[5:])
+    if len(key) not in (16, 24, 32):
+        raise ValueError("unexpected key length")
+    return key
+
+
+def decrypt_cookies_windows(db, key):
+    """Windows Chromium "v10" cookies: AES-256-GCM. IV = blob[3:15], ciphertext =
+    blob[15:-16], tag = last 16 bytes. Database version 24 puts SHA256(host_key) (32 bytes)
+    in front. `key` is the raw key (tests pass their own). Raises ValueError("decrypt-app-bound")
+    for app-bound (v20) values."""
+    try:
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    except ImportError as e:
+        raise ValueError(f"cryptography package is required: {e}")
+    with tempfile.TemporaryDirectory() as tmp:
+        copy = os.path.join(tmp, "Cookies")
+        shutil.copy2(db, copy)
+        con = sqlite3.connect(copy)
+        try:
+            version = int(dict(con.execute("select key, value from meta")).get("version", 0))
+            rows = con.execute("select name, encrypted_value from cookies where host_key like '%claude.ai'").fetchall()
+        finally:
+            con.close()
+    out = {}
+    for name, blob in rows:
+        if not isinstance(blob, bytes):
+            continue
+        if blob.startswith(b"v20"):
+            raise ValueError("decrypt-app-bound")
+        if not blob.startswith(b"v10") or len(blob) < 3 + 12 + 16:
+            continue
+        try:
+            plain = AESGCM(key).decrypt(blob[3:15], blob[15:], None)
+        except Exception:
+            continue
+        if version >= 24:
+            if len(plain) < 32:
+                continue
+            plain = plain[32:]
+        with contextlib.suppress(UnicodeDecodeError):
+            out[name] = plain.decode("utf-8")
+    if rows and not out:
+        raise ValueError("no cookie decrypts")
+    return out
+
+
+def decrypt_cookies_windows_live(db):
+    return decrypt_cookies_windows(db, windows_local_state_key())
+
+
+def decrypt_cookies(db, password=None):
+    if IS_MAC:
+        return decrypt_cookies_macos(db, password)
+    if IS_WIN:
+        return decrypt_cookies_windows_live(db)
+    return decrypt_cookies_linux(db)
+
+
+def usage_cookies(password=None):
     """For each account with a login: {ok, org, cookie, error}. The active account uses Claude's own
     cookies, the others their saved login. The app sends the request itself (URLSession): Cloudflare
-    challenges the system Python and curl (docs/usage-live.md). The password comes on stdin. The
-    output goes only to the app through a pipe; the engine never writes the password or a cookie."""
+    challenges the system Python and curl (docs/usage-live.md). On macOS the password comes on stdin;
+    Windows and Linux read their own key source. The output goes only to the app through a pipe; the
+    engine never writes the password or a cookie."""
     cur = current_account()
     out = {}
     for a in known_accounts():
@@ -787,7 +1462,11 @@ def usage_cookies(password):
             continue
         try:
             cookies = decrypt_cookies(db, password)
-        except (ValueError, OSError, sqlite3.Error):
+        except ValueError as e:
+            out[a] = {"ok": False, "org": None, "cookie": None,
+                      "error": "decrypt-app-bound" if str(e) == "decrypt-app-bound" else "decrypt"}
+            continue
+        except (OSError, sqlite3.Error):
             out[a] = {"ok": False, "org": None, "cookie": None, "error": "decrypt"}
             continue
         if "sessionKey" not in cookies or "lastActiveOrg" not in cookies:
@@ -828,6 +1507,52 @@ def backup_kind(name):
     return out
 
 
+def _sync_tree(src, dst, mode):
+    os.makedirs(dst, exist_ok=True)
+    names = set(os.listdir(src))
+    for name in sorted(names):
+        s, d = os.path.join(src, name), os.path.join(dst, name)
+        if os.path.islink(s):
+            target = os.readlink(s)
+            if os.path.lexists(d):
+                if os.path.islink(d) and os.readlink(d) == target:
+                    continue
+                remove_path(d)
+            os.symlink(target, d)
+        elif os.path.isdir(s):
+            if os.path.lexists(d) and (os.path.islink(d) or not os.path.isdir(d)):
+                remove_path(d)
+            _sync_tree(s, d, mode)
+        else:
+            if mode == "update" and os.path.isfile(d) and not os.path.islink(d):
+                try:
+                    if os.path.getmtime(d) >= os.path.getmtime(s):
+                        continue
+                except OSError:
+                    pass
+            copy_file(s, d)
+    if mode == "mirror":
+        for name in os.listdir(dst):
+            if name not in names:
+                remove_path(os.path.join(dst, name))
+
+
+def sync_tree(src, dest, mode):
+    """Copy a folder tree in Python (rsync is not on Windows). mode: "mirror" (delete extra
+    files in dest, like rsync --delete), "overwrite" (like rsync -a) or "update" (skip files
+    that are as new or newer in dest, like rsync --update). Modification times are kept."""
+    if not os.path.isdir(src):
+        raise Fail(f"Folder not found: {src}")
+    _sync_tree(long_path(src), long_path(dest), mode)
+
+
+def _remove_best_effort(path):
+    try:
+        remove_path(path)
+    except Fail as e:
+        log(f"could not remove {path}: {e}")
+
+
 def restore(name):
     require_no_pending()
     b = next((b for b in list_backups() if b["name"] == name), None)
@@ -839,7 +1564,7 @@ def restore(name):
         running = claude_running()
         quit_claude()
         undo = pre_restore_backup()
-        subprocess.run(["rsync", "-a", "--delete", os.path.join(BACKUPS, name) + "/", SESS + "/"], check=True)
+        sync_tree(os.path.join(BACKUPS, name), SESS, "mirror")
         if running:
             open_claude()
     log(f"restored backup {name} (undo: {undo})")
@@ -851,10 +1576,10 @@ def pre_restore_backup():
     undo = f"pre-restore-{datetime.datetime.now():%Y%m%d-%H%M%S}"
     os.makedirs(BACKUPS, exist_ok=True)
     if os.path.isdir(SESS):
-        subprocess.run(["rsync", "-a", SESS + "/", os.path.join(BACKUPS, undo) + "/"], check=True)
+        sync_tree(SESS, os.path.join(BACKUPS, undo), "overwrite")
     pre = sorted(d for d in os.listdir(BACKUPS) if d.startswith("pre-restore-"))
     for old in pre[:-3]:
-        shutil.rmtree(os.path.join(BACKUPS, old), ignore_errors=True)
+        _remove_best_effort(os.path.join(BACKUPS, old))
     return undo
 
 
@@ -868,8 +1593,7 @@ def restore_removed(name):
         undo = pre_restore_backup()
         for acc in os.listdir(src):
             if os.path.isdir(os.path.join(src, acc)):
-                subprocess.run(["rsync", "-a", "--update", os.path.join(src, acc) + "/", os.path.join(SESS, acc) + "/"],
-                               check=True)
+                sync_tree(os.path.join(src, acc), os.path.join(SESS, acc), "update")
     log(f"restored removed account from backup {name} (undo: {undo})")
     return {"ok": True, "restored": name, "undo": undo}
 
@@ -877,10 +1601,10 @@ def restore_removed(name):
 def backup(keep):
     os.makedirs(BACKUPS, exist_ok=True)
     dest = os.path.join(BACKUPS, f"{datetime.date.today():%Y-%m-%d}")
-    subprocess.run(["rsync", "-a", SESS + "/", dest + "/"], check=True)
+    sync_tree(SESS, dest, "overwrite")
     days = sorted(d for d in os.listdir(BACKUPS) if re.fullmatch(r"\d{4}-\d\d-\d\d", d))
     for old in days[:-keep] if keep > 0 else []:
-        shutil.rmtree(os.path.join(BACKUPS, old), ignore_errors=True)
+        _remove_best_effort(os.path.join(BACKUPS, old))
     log(f"backup -> {dest}")
     return dest
 
@@ -969,9 +1693,10 @@ def status():
     return {"current": cur, "signedIn": has_login(), "claudeRunning": claude_running(),
             "claudeVersion": v, "versionTested": v in tested_versions(s),
             "layoutProblems": layout_problems(),
+            "paths": {"app": APP, "base": BASE, "backups": BACKUPS},
             # A journal while the lock is held is a switch in progress, not one to repair.
             "switchRunning": running, "pendingRecovery": pending() is not None and not running,
-            "settings": {k: val for k, val in s.items() if k not in ("labels", "importedV1Labels", "verifiedVersions", "owned")},
+            "settings": {k: val for k, val in s.items() if k not in ("labels", "importedV1Labels", VERSIONS_KEY, "owned")},
             "accounts": accounts, "paused": paused_sessions()}
 
 
@@ -984,7 +1709,7 @@ def redact(text, accounts, emails):
     """Replace each email and account ID (full or 8 characters) with "account N".
     The same account gets the same N everywhere in the text: an ID is known by its first
     8 characters, and a known email by its account. `emails` is {email: account}."""
-    text = re.sub(r"/Users/[^/\s]+", "~", text.replace(HOME, "~"))
+    text = re.sub(r"/Users/[^/\s]+|/home/[^/\s]+|[A-Za-z]:\\Users\\[^\\\s]+", "~", text.replace(HOME, "~"))
     known = {a[:8].lower() for a in accounts}
     by_email = {e.lower(): a[:8].lower() for e, a in emails.items()}
     names = {}
@@ -1012,12 +1737,12 @@ def app_version():
 def log_tail(n=200):
     lines = []
     for path in (LOG + ".1", LOG):  # the rotated log first, so the lines stay in order
-        with contextlib.suppress(OSError), open(path, errors="replace") as f:
+        with contextlib.suppress(OSError), open(path, encoding="utf-8", errors="replace") as f:
             lines += f.read().splitlines()
     return lines if n is None else lines[-n:]
 
 
-def report(app_settings=None, live_usage=None):
+def report(app_settings=None, live_usage=None, app_version_str=None):
     """A debug report to attach to a GitHub issue, with no emails and no account IDs.
     `app_settings` ({key: value}) are settings only the app knows, such as the keyboard shortcuts."""
     st = status()
@@ -1025,8 +1750,8 @@ def report(app_settings=None, live_usage=None):
     yn = lambda b: "yes" if b else "no"
     out = ["Claude Accounts debug report",
            f"Created: {datetime.datetime.now():%F %T}",
-           f"App version: {app_version()}",
-           f"macOS: {platform.mac_ver()[0] or 'unknown'} ({platform.machine()})",
+           f"App version: {app_version_str or app_version()}",
+           f"Platform: {platform.platform()}",
            f"Claude version: {st['claudeVersion'] or 'not found'} (tested: {yn(st['versionTested'])})",
            "Layout check: " + ("; ".join(st["layoutProblems"]) or "known"),
            f"Claude running: {yn(st['claudeRunning'])}, signed in: {yn(st['signedIn'])}",
@@ -1158,7 +1883,7 @@ def remember_version():
     v = claude_version()
     s = settings()
     if v and v not in tested_versions(s):
-        s["verifiedVersions"] = sorted(set(s.get("verifiedVersions") or []) | {v})
+        s[VERSIONS_KEY] = sorted(set(s.get(VERSIONS_KEY) or []) | {v})
         save_settings(s)
         log(f"Claude {v} added to tested versions")
     return {"ok": True}
@@ -1187,19 +1912,25 @@ REMOVE_STEPS = ("started", "backed-up", "moved", "login-deleted", "settings-clea
 
 def move_dir(src, dest):
     """Move a folder. Atomic on one volume; else copy to dest.tmp, rename, then delete src."""
+    s, d = long_path(src), long_path(dest)
     if not (TEST and os.environ.get("CLAUDE_SWITCH_TEST_COPY_MOVE")):  # test seam: force the copy
         try:
-            os.rename(src, dest)
+            os.rename(s, d)
             return
         except OSError:
             pass
     tmp = dest + ".tmp"
-    shutil.rmtree(tmp, ignore_errors=True)
-    shutil.copytree(src, tmp, symlinks=True)
+    remove_path(tmp)
+    try:
+        _copytree(src, tmp, ignore_lock=False)
+    except (OSError, shutil.Error) as e:
+        with contextlib.suppress(Fail):
+            remove_path(tmp)
+        raise Fail(f"Could not copy {src} to {dest}: {e}")
     crash_point("copied")
-    os.rename(tmp, dest)
+    replace_path(tmp, dest, what=f"Could not move {src} to {dest}")
     crash_point("renamed")
-    shutil.rmtree(src)
+    remove_path(src)
 
 
 def drop_from_settings(acc):
@@ -1219,9 +1950,9 @@ def finish_remove(j):
     acc, dest = j["target"], j["dest"]
     src = os.path.join(SESS, acc)
     if os.path.isdir(src):  # the copy is complete (dest exists), the old folder is not deleted yet
-        shutil.rmtree(src)
+        remove_path(src)
     checkpoint("moved")
-    shutil.rmtree(os.path.join(PROFILES, acc), ignore_errors=True)
+    remove_path(os.path.join(PROFILES, acc))
     checkpoint("login-deleted")
     drop_from_settings(acc)
     checkpoint("settings-cleaned")
@@ -1260,7 +1991,7 @@ def recover_remove(j):
         finish_remove(j)
         return "finished"
     if dest:
-        shutil.rmtree(os.path.join(dest, acc) + ".tmp", ignore_errors=True)
+        remove_path(os.path.join(dest, acc) + ".tmp")
         with contextlib.suppress(OSError):
             os.rmdir(dest)
     return "rolled back"
@@ -1295,7 +2026,11 @@ def save_live_login(acc, mode):
     during an unfinished switch or when Claude is not signed in to `acc`. True when saved."""
     if pending() or current_account() != acc or not has_login():
         return False
-    save_login(os.path.join(PROFILES, acc), mode)
+    try:
+        save_login(os.path.join(PROFILES, acc), mode)
+    except Fail as e:  # abort cleanly: the previous profile is kept
+        log(f"could not save login of {acc} ({mode}): {e}")
+        return False
     log(f"saved login of {acc} ({mode})")
     return True
 
@@ -1304,22 +2039,30 @@ def recover():
     j = pending()
     if not j:
         return {"ok": True, "recovered": False}
-    if lock_held():
-        return {"ok": True, "recovered": False, "running": True}  # the switch is still going
-    with lock():
-        step = j.get("step")
-        if j.get("op") == "remove":
-            action = recover_remove(j)
-        elif step in ("loaded", "synced"):
-            action = "finished"            # the target login is complete
-        elif step == "saved" and os.path.isdir(LAST_STATE):
-            load_login(LAST_STATE)         # the target login may be half loaded
-            action = "rolled back"
-        else:
-            action = "nothing to undo"     # no file was changed yet
-        if j.get("op") != "remove":    # a removal does not quit Claude
-            open_claude()
-        end_journal()
+    try:
+        if lock_held():
+            return {"ok": True, "recovered": False, "running": True}  # the switch is still going
+        with lock():
+            step = j.get("step")
+            if j.get("op") == "remove":
+                action = recover_remove(j)
+            elif step in ("loaded", "synced"):
+                action = "finished"            # the target login is complete
+            elif step == "saved" and os.path.isdir(LAST_STATE):
+                load_login(LAST_STATE)         # the target login may be half loaded
+                action = "rolled back"
+            else:
+                action = "nothing to undo"     # no file was changed yet
+            if j.get("op") != "remove":    # a removal does not quit Claude
+                open_claude()
+            end_journal()
+    except Busy:  # a switch started between the lock_held check and lock()
+        return {"ok": True, "recovered": False, "running": True}
+    except Exception as e:  # keep the journal: the next recover can try again
+        log(f"recover failed: {j.get('op')} {j.get('step')}: {e}")
+        return {"ok": False, "recovered": False, "error": str(e), "step": j.get("step"),
+                "op": j.get("op"), "target": j.get("target"),
+                "message": "Recovery did not finish. Close Claude and run recover again."}
     log(f"recover: {action} ({j.get('op')} to {j.get('target')}, stopped after {step})")
     return {"ok": True, "recovered": True, "action": action, "step": step,
             "op": j.get("op"), "target": j.get("target")}
@@ -1378,7 +2121,8 @@ def _curl(url, out=None, timeout=30):
     cmd = [CURL, "-fsSL", "--proto", CURL_PROTO, "--proto-redir", "=https", "--max-time", str(timeout),
            "-H", "Accept: application/vnd.github+json", url] + (["-o", out] if out else [])
     try:
-        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout + 10)
+        r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                           timeout=timeout + 10)
     except (OSError, subprocess.TimeoutExpired) as e:
         raise Fail(f"curl: {e}")
     if r.returncode != 0:
@@ -1401,9 +2145,9 @@ def _release(tag=None):
 def _latest_web():
     """(tag, page URL) of the latest release, from the redirect of github.com/<repo>/releases/latest."""
     try:
-        r = subprocess.run([CURL, "-fsSLI", "--proto", "=https", "--max-time", "30", "-o", "/dev/null",
+        r = subprocess.run([CURL, "-fsSLI", "--proto", "=https", "--max-time", "30", "-o", os.devnull,
                             "-w", "%{url_effective}", f"{WEB}/{REPO}/releases/latest"],
-                           capture_output=True, text=True, timeout=40)
+                           capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=40)
     except (OSError, subprocess.TimeoutExpired) as e:
         raise Fail(f"curl: {e}")
     tag = r.stdout.rsplit("/tag/", 1)[-1] if "/tag/" in r.stdout else ""
@@ -1433,7 +2177,7 @@ def update_check(current):
     except Fail as e:
         try:
             r = subprocess.run([GH, "release", "view", "--repo", REPO, "--json", "tagName,url,publishedAt"],
-                               capture_output=True, text=True, timeout=30)
+                               capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
         except (OSError, subprocess.TimeoutExpired):
             return {"available": False, "error": str(e)}
         if r.returncode != 0:
@@ -1446,10 +2190,12 @@ def update_check(current):
 
 def update_install(tag):
     """Download and install a release with the release's own install script, then reopen."""
+    if not IS_MAC:
+        raise Fail("On Windows and Linux, updates come from the app itself.")
     if not re.fullmatch(r"v\d+\.\d+\.\d+(-[\w.]+)?", tag or ""):
         raise Fail(f"Not a release tag: {tag}")
     work = os.path.join(BASE, "update")
-    shutil.rmtree(work, ignore_errors=True)
+    remove_path(work)
     os.makedirs(work)
     script = os.path.join(work, "install-release.sh")
     try:
@@ -1467,7 +2213,8 @@ def update_install(tag):
     except Fail as e:
         try:
             r = subprocess.run([GH, "release", "download", tag, "--repo", REPO, "--pattern", "install-release.sh",
-                                "--dir", work], capture_output=True, text=True, timeout=120)
+                                "--dir", work], capture_output=True, text=True, encoding="utf-8",
+                               errors="replace", timeout=120)
         except (OSError, subprocess.TimeoutExpired):
             raise Fail(f"Cannot download the release: {e}")
         if r.returncode != 0:
@@ -1479,15 +2226,16 @@ def update_install(tag):
     path = "/usr/bin:/bin:/usr/sbin:/sbin"
     if os.path.isabs(GH):
         path = f"{os.path.dirname(GH)}:{path}"  # for the installer's gh fallback
-    subprocess.Popen(["/bin/bash", script, "--tag", tag], stdout=open(os.path.join(work, "install.log"), "w"),
-                     stderr=subprocess.STDOUT, start_new_session=True, env={**os.environ, "PATH": path})
+    with open(os.path.join(work, "install.log"), "w", encoding="utf-8", errors="replace") as logf:
+        subprocess.Popen(["/bin/bash", script, "--tag", tag], stdout=logf,
+                         stderr=subprocess.STDOUT, start_new_session=True, env={**os.environ, "PATH": path})
     return {"ok": True, "tag": tag}
 
 
 AGENT_LABEL = "local.claude-accounts"
 
 
-def uninstall():
+def _uninstall_macos():
     """Remove the app, the login item and the CLI links. Keep the data folder and the backups.
 
     The app copies: ~/Applications (install-release.sh), /Applications (a drag-install) and the
@@ -1495,8 +2243,7 @@ def uninstall():
     the Finder Trash) are not run: they are listed in `stubbed`, and the app goes to $HOME/.Trash.
     If an app copy cannot be removed, the result is an error that names it and lists what was removed.
     """
-    import pwd
-    if TEST and os.path.realpath(HOME) == os.path.realpath(pwd.getpwuid(os.getuid()).pw_dir):
+    if TEST and os.path.realpath(HOME) == os.path.realpath(real_home()):
         raise Fail("Test mode needs a temporary HOME. Nothing was changed.")
     apps = app_copies()
     agent = os.path.join(HOME, "Library", "LaunchAgents", AGENT_LABEL + ".plist")
@@ -1532,6 +2279,70 @@ def uninstall():
     for c in stop:
         subprocess.run(c, capture_output=True)
     return None
+
+
+def _other_bin_dirs():
+    if IS_WIN:
+        out = []
+        local = os.environ.get("LOCALAPPDATA")
+        if local:
+            out.append(os.path.join(local, "Microsoft", "WindowsApps"))
+        out.append(os.path.join(HOME, "bin"))
+        return out
+    return [os.path.join(HOME, ".local", "bin")]
+
+
+def _own_link(link):
+    """True only when `link` is our link/shim, never a user's own file."""
+    try:
+        if os.path.islink(link):
+            target = os.readlink(link).replace("\\", "/").lower()
+            return ("claude-switch" in target or "claude-accounts" in target
+                    or "claude accounts" in target
+                    or os.path.realpath(link) == os.path.realpath(__file__))
+        if os.path.isfile(link):
+            if os.path.realpath(link) == os.path.realpath(__file__):
+                return True
+            with open(link, "rb") as f:
+                head = f.read(4096).decode("utf-8", "ignore").lower()
+            return "claude-switch" in head or "claude-accounts" in head or "claude accounts" in head
+    except OSError:
+        return False
+    return False
+
+
+def uninstall_links():
+    """Remove our own claude-switch/claude-accounts links in the user's bin folder."""
+    removed = []
+    names = ["claude-switch", "claude-accounts"]
+    if IS_WIN:
+        names = [n + ext for n in names for ext in ("", ".cmd", ".bat", ".exe", ".ps1")]
+    for d in _other_bin_dirs():
+        for name in names:
+            link = os.path.join(d, name)
+            if os.path.lexists(link) and _own_link(link):
+                try:
+                    remove_path(link)
+                except Fail as e:
+                    raise Fail(f"Cannot remove {link}: {e}")
+                removed.append(link)
+    return removed
+
+
+def _uninstall_other():
+    """Windows and Linux: remove only our own CLI links; the app has its own uninstaller."""
+    if TEST and os.path.realpath(HOME) == os.path.realpath(real_home()):
+        raise Fail("Test mode needs a temporary HOME. Nothing was changed.")
+    removed = uninstall_links()
+    log("uninstalled: " + ", ".join(removed))
+    return {"ok": True, "removed": removed, "data": BASE, "backups": BACKUPS,
+            "app": "Use the system uninstaller for the app itself."}
+
+
+def uninstall():
+    if IS_MAC:
+        return _uninstall_macos()
+    return _uninstall_other()
 
 
 APP_NAME = "Claude Accounts.app"
@@ -1577,7 +2388,8 @@ def trash_item(path):
     js = ("ObjC.import('Foundation');var e=$();"
           "if(!$.NSFileManager.defaultManager.trashItemAtURLResultingItemURLError("
           "$.NSURL.fileURLWithPath(" + json.dumps(path) + "),null,e))throw new Error('trash failed')")
-    r = subprocess.run(["/usr/bin/osascript", "-l", "JavaScript", "-e", js], capture_output=True, text=True)
+    r = subprocess.run(["/usr/bin/osascript", "-l", "JavaScript", "-e", js], capture_output=True, text=True,
+                       encoding="utf-8", errors="replace")
     if r.returncode != 0:
         raise Fail(f"Cannot move the app to the Trash: {r.stderr.strip()}")
 
@@ -1625,7 +2437,7 @@ def main(argv):
         save_settings(s); out = {"ok": True}
     elif cmd == "forget":
         acc = resolve(args[0] if args else "")
-        shutil.rmtree(os.path.join(PROFILES, acc), ignore_errors=True)
+        remove_path(os.path.join(PROFILES, acc))
         log(f"forgot login of {acc}"); out = {"ok": True}
     elif cmd == "remove":
         out = remove(args[0] if args else "")
@@ -1650,20 +2462,25 @@ def main(argv):
         s[args[0]] = v in ("1", "true", "on", "yes") if isinstance(DEFAULTS[args[0]], bool) else int(v)
         save_settings(s); out = {"ok": True}
     elif cmd == "report":
-        app, live = {}, {}
+        app, live, app_version = {}, {}, None
+        usage = "Usage: report [--app-setting <key>=<value>]... [--live-usage <account>=<state>]... [--app-version <v>]"
         for i, a in enumerate(args):
             value = args[i + 1] if i + 1 < len(args) else ""
             if a == "--app-setting":
                 m = re.fullmatch(r"(\w+)=(\w+)", value)
                 if not m:
-                    raise Fail("Usage: report [--app-setting <key>=<value>]... [--live-usage <account>=<state>]...")
+                    raise Fail(usage)
                 app[m[1]] = m[2]
             elif a == "--live-usage":  # from the app: ok or an error type, never a number or a cookie
                 m = re.fullmatch(r"([0-9A-Za-z-]+)=(ok|[a-z]+(?:-\d{3})?)", value)
                 if not m:
-                    raise Fail("Usage: report [--app-setting <key>=<value>]... [--live-usage <account>=<state>]...")
+                    raise Fail(usage)
                 live[m[1]] = m[2]
-        sys.stdout.write(report(app, live)); return 0
+            elif a == "--app-version":  # the host app knows its own version (not from a macOS Info.plist)
+                if not value or value.startswith("--") or len(value) > 40 or any(c in value for c in "\r\n"):
+                    raise Fail(usage)
+                app_version = value
+        sys.stdout.write(report(app, live, app_version)); return 0
     elif cmd == "update-check":
         out = update_check(args[0] if args else "0.0.0")
     elif cmd == "update-install":
@@ -1675,8 +2492,8 @@ def main(argv):
     elif cmd == "usage-cookies":
         if args:
             raise Fail("usage-cookies takes no arguments. Give the Claude Safe Storage password on stdin only.")
-        password = "" if sys.stdin.isatty() else sys.stdin.readline().strip()
-        if not password:
+        password = "" if sys.stdin is None or sys.stdin.isatty() else sys.stdin.readline().strip()
+        if IS_MAC and not password:
             raise Fail("Give the Claude Safe Storage password on stdin.")
         out = usage_cookies(password)
     elif cmd == "open-session":

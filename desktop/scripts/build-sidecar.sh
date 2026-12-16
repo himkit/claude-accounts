@@ -13,7 +13,15 @@ if [ -x "$VENV/bin/python" ]; then
 elif [ -x "$VENV/Scripts/python.exe" ]; then
   PY="$VENV/Scripts/python.exe"
 else
-  if command -v python3 >/dev/null 2>&1; then
+  # macOS: Apple's own Python (/usr/bin/python3). A Homebrew Python links libintl and other
+  # Homebrew libraries that PyInstaller does not bundle, so the sidecar fails inside the .app.
+  BASE_PYTHON="${SIDECAR_PYTHON:-}"
+  if [ -z "$BASE_PYTHON" ] && [ "$(uname -s)" = "Darwin" ] && [ -x /usr/bin/python3 ]; then
+    BASE_PYTHON=/usr/bin/python3
+  fi
+  if [ -n "$BASE_PYTHON" ]; then
+    "$BASE_PYTHON" -m venv "$VENV"
+  elif command -v python3 >/dev/null 2>&1; then
     python3 -m venv "$VENV"
   else
     python -m venv "$VENV"

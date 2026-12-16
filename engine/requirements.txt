@@ -1,0 +1,3 @@
+# Third-party packages the engine needs only off macOS (lazy imported, bundled by PyInstaller).
+# macOS keeps using /usr/bin/openssl and needs nothing beyond the Python standard library.
+cryptography>=41

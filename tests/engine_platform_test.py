@@ -1,0 +1,650 @@
+#!/usr/bin/env python3
+"""Cross-platform tests for engine/claude-switch.
+
+Runs on macOS, Linux and Windows with plain Python 3 (no third-party modules needed; the AES
+decryption checks are skipped and reported when `cryptography` is not installed).
+
+Usage: python3 tests/engine_platform_test.py
+"""
+import hashlib, importlib.machinery, importlib.util, json, os, shutil, sqlite3, stat, subprocess, sys, tempfile, time
+
+sys.dont_write_bytecode = True  # importing the engine as a module must not leave __pycache__ in the repo
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+ENGINE = os.path.join(ROOT, "engine", "claude-switch")
+
+PASS = 0
+FAIL = 0
+
+
+def check(name, ok, detail=""):
+    global PASS, FAIL
+    if ok:
+        PASS += 1
+        print(f"  ok   {name}")
+    else:
+        FAIL += 1
+        print(f"  FAIL {name}" + (f" ({detail})" if detail else ""))
+
+
+def heading(name):
+    print(name)
+
+
+def cleanup(path):
+    for dp, dns, fns in os.walk(path):
+        for name in dns + fns:
+            try:
+                os.chmod(os.path.join(dp, name), 0o700)
+            except OSError:
+                pass
+    try:
+        os.chmod(path, 0o700)
+    except OSError:
+        pass
+    shutil.rmtree(path, ignore_errors=True)
+
+
+def make_env(tmp, **extra):
+    home = os.path.join(tmp, "userhome")
+    os.makedirs(home, exist_ok=True)
+    env = dict(os.environ)
+    env.update({
+        "HOME": home,
+        "CLAUDE_APP_DIR": os.path.join(tmp, "app"),
+        "CLAUDE_SWITCH_HOME": os.path.join(tmp, "sw"),
+        "CLAUDE_SWITCH_BACKUPS": os.path.join(tmp, "backups"),
+        "CLAUDE_SWITCH_TEST": "1",
+        "CLAUDE_INFO_PLIST": os.path.join(tmp, "Info.plist"),
+        "CLAUDE_SWITCH_CLAUDE_BIN": os.path.join(tmp, "no-claude"),
+    })
+    if os.name == "nt":
+        env["USERPROFILE"] = home
+        if os.environ.get("SYSTEMROOT"):
+            env["SYSTEMROOT"] = os.environ["SYSTEMROOT"]
+        env.setdefault("APPDATA", os.path.join(home, "AppData", "Roaming"))
+        env.setdefault("LOCALAPPDATA", os.path.join(home, "AppData", "Local"))
+    for k in ("CLAUDE_SWITCH_CRASH_AFTER", "CLAUDE_SWITCH_QUIT_FAIL", "CLAUDE_SWITCH_TEST_COPY_MOVE",
+              "CLAUDE_SWITCH_GH", "CLAUDE_ACCOUNTS_API", "CLAUDE_ACCOUNTS_WEB"):
+        env.pop(k, None)
+    for k, v in extra.items():
+        if v is None:
+            env.pop(k, None)
+        else:
+            env[k] = v
+    return env
+
+
+def run_cli(env, *args, input=None, timeout=120):
+    return subprocess.run([sys.executable, ENGINE, *args], env=env, input=input,
+                          capture_output=True, text=True, encoding="utf-8", errors="replace",
+                          timeout=timeout)
+
+
+def run_json(env, *args, input=None, timeout=120):
+    r = run_cli(env, *args, input=input, timeout=timeout)
+    if r.returncode != 0:
+        raise AssertionError(f"engine {' '.join(args)} failed ({r.returncode}): {r.stderr.strip()}")
+    return json.loads(r.stdout)
+
+
+def load_engine(env, name="engine_platform_mod"):
+    """Import engine/claude-switch as a module with `env` visible at import time."""
+    old_env = os.environ.copy()
+    old_umask = None
+    if os.name != "nt":
+        old_umask = os.umask(0)
+        os.umask(old_umask)
+    try:
+        os.environ.clear()
+        os.environ.update(env)
+        if os.name != "nt":
+            os.umask(0o077)
+        loader = importlib.machinery.SourceFileLoader(name, ENGINE)
+        spec = importlib.util.spec_from_loader(name, loader)
+        mod = importlib.util.module_from_spec(spec)
+        loader.exec_module(mod)
+        return mod
+    finally:
+        os.environ.clear()
+        os.environ.update(old_env)
+        if old_umask is not None:
+            os.umask(old_umask)
+
+
+def login_as(app, account, cookie="cookie", extra_cfg=None):
+    os.makedirs(app, exist_ok=True)
+    db = os.path.join(app, "Cookies")
+    if os.path.exists(db):
+        os.remove(db)
+    con = sqlite3.connect(db)
+    con.execute("create table cookies(host_key,name,value)")
+    con.execute("insert into cookies values('.claude.ai','sessionKey',?)", (cookie,))
+    con.commit()
+    con.close()
+    ls = os.path.join(app, "Local Storage")
+    if os.path.exists(ls):
+        shutil.rmtree(ls)
+    os.makedirs(ls)
+    with open(os.path.join(ls, "data"), "w", encoding="utf-8") as f:
+        f.write(f"ls-{account}")
+    data = {"locale": "en", "lastKnownAccountUuid": account, "oauth:tokenCacheV2": f"tok-{account}"}
+    if extra_cfg:
+        data.update(extra_cfg)
+    with open(os.path.join(app, "config.json"), "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False)
+
+
+def config_of(app):
+    with open(os.path.join(app, "config.json"), encoding="utf-8") as f:
+        return json.load(f)
+
+
+def cookie_value(app):
+    con = sqlite3.connect(os.path.join(app, "Cookies"))
+    try:
+        row = con.execute("select value from cookies where name='sessionKey'").fetchone()
+        return row[0] if row else None
+    finally:
+        con.close()
+
+
+# ---------- 1. full switch, UTF-8 config, status paths, report ----------
+
+def test_switch_unicode():
+    heading("switch, UTF-8 config.json round-trip, status paths, report")
+    tmp = tempfile.mkdtemp(prefix="engine-platform-")
+    try:
+        env = make_env(tmp)
+        app = env["CLAUDE_APP_DIR"]
+        A = "aaaaaaaa-1111-4111-8111-111111111111"
+        B = "bbbbbbbb-2222-4222-8222-222222222222"
+        os.makedirs(os.path.join(app, "claude-code-sessions", A, "org1"))
+        os.makedirs(os.path.join(app, "claude-code-sessions", B, "org2"))
+        os.makedirs(env["HOME"], exist_ok=True)
+        with open(os.path.join(app, "claude-code-sessions", A, "org1", "local_a1.json"), "w",
+                  encoding="utf-8") as f:
+            f.write('{"sessionId":"local_a1"}')
+        with open(os.path.join(app, "claude-code-sessions", B, "org2", "local_b1.json"), "w",
+                  encoding="utf-8") as f:
+            f.write('{"sessionId":"local_b1"}')
+
+        unicode_cfg = {"displayLocale": "English (UK) — Café ✓ 日本語", "customNote": "Ünïcödé"}
+        login_as(app, B, "cookieB", unicode_cfg)
+        out = run_json(env, "add")
+        check("add saves the login", out.get("ok") is True)
+        check("add signs out but keeps UTF-8 config keys",
+              config_of(app).get("displayLocale") == unicode_cfg["displayLocale"]
+              and config_of(app).get("customNote") == unicode_cfg["customNote"]
+              and not config_of(app).get("oauth:tokenCacheV2"))
+
+        login_as(app, A, "cookieA", unicode_cfg)
+        out = run_json(env, "switch", B[:8])
+        check("switch to B succeeds", out.get("ok") is True, str(out))
+        check("B cookie loaded", cookie_value(app) == "cookieB")
+        check("B token loaded", config_of(app).get("oauth:tokenCacheV2") == f"tok-{B}")
+        check("UTF-8 config keys kept through load_login",
+              config_of(app).get("displayLocale") == unicode_cfg["displayLocale"]
+              and config_of(app).get("customNote") == unicode_cfg["customNote"])
+        with open(os.path.join(app, "Local Storage", "data"), encoding="utf-8") as f:
+            check("B local storage loaded", f.read() == f"ls-{B}")
+
+        st = run_json(env, "status")
+        paths = st.get("paths") or {}
+        same = lambda a, b: os.path.normcase(os.path.realpath(a)) == os.path.normcase(os.path.realpath(b))
+        check("status reports paths",
+              same(paths.get("app", ""), env["CLAUDE_APP_DIR"])
+              and same(paths.get("base", ""), env["CLAUDE_SWITCH_HOME"])
+              and same(paths.get("backups", ""), env["CLAUDE_SWITCH_BACKUPS"]), str(paths))
+
+        r = run_cli(env, "report", "--app-version", "9.9.9")
+        rep = r.stdout
+        check("report takes --app-version", r.returncode == 0 and "App version: 9.9.9" in rep)
+        check("report prints the real platform", "Platform:" in rep and "macOS:" not in rep)
+    finally:
+        cleanup(tmp)
+
+
+# ---------- 2. a config.json that does not parse must not be overwritten ----------
+
+def test_bad_config_keeps_login():
+    heading("load_login refuses an unreadable config.json before deleting anything")
+    tmp = tempfile.mkdtemp(prefix="engine-platform-")
+    try:
+        env = make_env(tmp)
+        app = env["CLAUDE_APP_DIR"]
+        os.makedirs(app, exist_ok=True)
+        login_as(app, "aaaaaaaa-1111-4111-8111-111111111111", "cookieA")
+        bad = b'{"locale": "fr", "broken": '
+        cfg = os.path.join(app, "config.json")
+        with open(cfg, "wb") as f:
+            f.write(bad)
+        mod = load_engine(env, "engine_bad_config")
+        raised = None
+        try:
+            mod.load_login(None)
+        except Exception as e:
+            raised = f"{type(e).__name__}: {e}"
+        check("load_login raises on an unreadable config", raised is not None and "Nothing was changed" in raised,
+              str(raised))
+        check("...config.json is unchanged", open(cfg, "rb").read() == bad)
+        check("...Cookies is still there", os.path.exists(os.path.join(app, "Cookies")))
+        check("...Local Storage is still there", os.path.isdir(os.path.join(app, "Local Storage")))
+    finally:
+        cleanup(tmp)
+
+
+# ---------- 3. lock and Busy with a real second process ----------
+
+def test_lock_busy():
+    heading("lock / Busy with a real second process")
+    tmp = tempfile.mkdtemp(prefix="engine-platform-")
+    child = None
+    try:
+        env = make_env(tmp)
+        app = env["CLAUDE_APP_DIR"]
+        acc = "aaaaaaaa-1111-4111-8111-111111111111"
+        os.makedirs(os.path.join(app, "claude-code-sessions", acc, "org1"))
+        with open(os.path.join(app, "claude-code-sessions", acc, "org1", "local_a1.json"), "w",
+                  encoding="utf-8") as f:
+            f.write('{"sessionId":"local_a1"}')
+        login_as(app, acc, "cookieA")
+        script = os.path.join(tmp, "hold_lock.py")
+        with open(script, "w", encoding="utf-8") as f:
+            release = os.path.join(tmp, "release_lock")
+            f.write(
+                "import importlib.machinery, importlib.util, os, sys, time\n"
+                "sys.dont_write_bytecode = True\n"
+                f"loader = importlib.machinery.SourceFileLoader('engine_hold', {ENGINE!r})\n"
+                "spec = importlib.util.spec_from_loader('engine_hold', loader)\n"
+                "m = importlib.util.module_from_spec(spec); loader.exec_module(m)\n"
+                "with m.lock():\n"
+                "    print('LOCKED', flush=True)\n"
+                f"    deadline = time.time() + 60\n"
+                f"    while not os.path.exists({release!r}) and time.time() < deadline:\n"
+                "        time.sleep(0.1)\n"
+            )
+        child = subprocess.Popen([sys.executable, script], env=env, stdout=subprocess.PIPE,
+                                 stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace")
+        line = child.stdout.readline().strip()
+        check("second process holds the lock", line == "LOCKED", repr(line))
+
+        r = run_cli(env, "add")
+        check("engine reports Busy to a second process",
+              r.returncode == 1 and "Another switch is running" in r.stderr, r.stderr.strip())
+        journal = os.path.join(env["CLAUDE_SWITCH_HOME"], "journal.json")
+        os.makedirs(env["CLAUDE_SWITCH_HOME"], exist_ok=True)
+        with open(journal, "w", encoding="utf-8") as f:
+            json.dump({"op": "switch", "step": "started"}, f)
+        st = run_json(env, "status")
+        check("status: switchRunning true", st.get("switchRunning") is True)
+        check("status: no pending recovery while the lock is held", st.get("pendingRecovery") is False)
+        rec = run_json(env, "recover")
+        check("recover waits instead of failing", rec.get("ok") is True and rec.get("running") is True, str(rec))
+        check("journal is kept for the running switch", os.path.exists(journal))
+
+        with open(release, "w", encoding="utf-8") as f:
+            f.write("release")
+        child.wait(timeout=30)
+        child = None
+        st = run_json(env, "status")
+        check("after the lock is free: pending recovery", st.get("pendingRecovery") is True)
+        rec = run_json(env, "recover")
+        check("recover finishes after the lock is free",
+              rec.get("ok") is True and rec.get("recovered") is True)
+        check("journal removed after recover", not os.path.exists(journal))
+    finally:
+        if child is not None:
+            child.kill()
+            child.wait()
+        cleanup(tmp)
+
+
+# ---------- 4. backup, restore, restore-removed without rsync ----------
+
+def test_backup_restore():
+    heading("backup / restore / restore-removed in Python (no rsync)")
+    tmp = tempfile.mkdtemp(prefix="engine-platform-")
+    try:
+        env = make_env(tmp)
+        app = env["CLAUDE_APP_DIR"]
+        sess = os.path.join(app, "claude-code-sessions")
+        A = "aaaaaaaa-1111-4111-8111-111111111111"
+        B = "bbbbbbbb-2222-4222-8222-222222222222"
+        org_a = os.path.join(sess, A, "org1")
+        os.makedirs(org_a)
+        os.makedirs(os.path.join(sess, B, "org2"))
+        f1, f2 = os.path.join(org_a, "local_f1.json"), os.path.join(org_a, "local_f2.json")
+        with open(f1, "w", encoding="utf-8") as f:
+            f.write('{"v":"one"}')
+        with open(f2, "w", encoding="utf-8") as f:
+            f.write('{"v":"two"}')
+        mtime = 1_700_000_000
+        os.utime(f1, (mtime, mtime))
+        os.utime(f2, (mtime, mtime))
+        out = run_json(env, "backup")
+        bk = out["path"]
+        bk_f1 = os.path.join(bk, A, "org1", "local_f1.json")
+        check("backup copies the sessions", os.path.isfile(bk_f1))
+        check("backup keeps mtimes (needed by sync)", int(os.path.getmtime(bk_f1)) == mtime)
+
+        with open(os.path.join(org_a, "local_new.json"), "w", encoding="utf-8") as f:
+            f.write('{"v":"new"}')
+        os.remove(f2)
+        with open(f1, "w", encoding="utf-8") as f:
+            f.write('{"v":"changed"}')
+        name = os.path.basename(bk)
+        out = run_json(env, "restore", name)
+        check("restore succeeds", out.get("ok") is True, str(out))
+        check("restore mirrors with delete", not os.path.exists(os.path.join(org_a, "local_new.json")))
+        check("restore brings back a deleted file", os.path.isfile(f2))
+        with open(f1, encoding="utf-8") as f:
+            check("restore restores content", json.load(f)["v"] == "one")
+        check("restore keeps mtime", int(os.path.getmtime(f1)) == mtime)
+        undo = os.path.join(env["CLAUDE_SWITCH_BACKUPS"], out["undo"])
+        check("pre-restore undo backup holds the changed file",
+              os.path.isfile(os.path.join(undo, A, "org1", "local_new.json")))
+
+        # restore-removed: skip files newer in Claude, update older, copy missing
+        C = "cccccccc-3333-4333-8333-333333333333"
+        rm_name = "removed-20260101-000000-cccccccc"
+        rm_src = os.path.join(env["CLAUDE_SWITCH_BACKUPS"], rm_name, C, "org")
+        cur_dst = os.path.join(sess, C, "org")
+        os.makedirs(rm_src)
+        os.makedirs(cur_dst)
+        old, mid = 1_600_000_000, 1_700_000_000
+        for n, v in (("local_c1.json", "backup-1"), ("local_c2.json", "backup-2"), ("local_c3.json", "backup-3")):
+            p = os.path.join(rm_src, n)
+            with open(p, "w", encoding="utf-8") as f:
+                f.write('{"v":"%s"}' % v)
+            os.utime(p, (mid, mid))
+        newer = os.path.join(cur_dst, "local_c1.json")
+        older = os.path.join(cur_dst, "local_c2.json")
+        with open(newer, "w", encoding="utf-8") as f:
+            f.write('{"v":"new"}')
+        os.utime(newer, (1_800_000_000, 1_800_000_000))
+        with open(older, "w", encoding="utf-8") as f:
+            f.write('{"v":"old"}')
+        os.utime(older, (old, old))
+        out = run_json(env, "restore", rm_name)
+        check("restore-removed succeeds", out.get("ok") is True, str(out))
+        with open(newer, encoding="utf-8") as f:
+            check("restore-removed keeps a newer file", json.load(f)["v"] == "new")
+        with open(older, encoding="utf-8") as f:
+            check("restore-removed updates an older file", json.load(f)["v"] == "backup-2")
+        check("restore-removed copies a missing file",
+              os.path.isfile(os.path.join(cur_dst, "local_c3.json")))
+    finally:
+        cleanup(tmp)
+
+
+# ---------- 5. recover() rollback failure keeps the journal ----------
+
+def _lock_file_windows(path):
+    import ctypes
+    from ctypes import wintypes
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD,
+                                     ctypes.c_void_p, wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+    kernel32.CreateFileW.restype = wintypes.HANDLE
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.CloseHandle.restype = wintypes.BOOL
+    handle = kernel32.CreateFileW(path, 0x80000000, 0x1, None, 3, 0, None)
+    if not handle or handle == ctypes.c_void_p(-1).value:
+        raise OSError(ctypes.get_last_error(), "CreateFileW failed")
+    return kernel32, handle
+
+
+def test_recover_failure():
+    heading("recover() rollback failure returns ok:false and keeps the journal")
+    tmp = tempfile.mkdtemp(prefix="engine-platform-")
+    locked = None
+    env = None
+    try:
+        env = make_env(tmp)
+        app = env["CLAUDE_APP_DIR"]
+        A = "aaaaaaaa-1111-4111-8111-111111111111"
+        B = "bbbbbbbb-2222-4222-8222-222222222222"
+        os.makedirs(app, exist_ok=True)
+        os.makedirs(env["HOME"], exist_ok=True)
+        login_as(app, B, "cookieB")
+        # last-state is the login recover would roll back to
+        last = os.path.join(env["CLAUDE_SWITCH_HOME"], "last-state")
+        os.makedirs(last, exist_ok=True)
+        login_as(last, A, "cookieA")
+        with open(os.path.join(last, "config-keys.json"), "w", encoding="utf-8") as f:
+            json.dump({"lastKnownAccountUuid": A, "oauth:tokenCacheV2": f"tok-{A}"}, f)
+        os.remove(os.path.join(last, "config.json"))
+        with open(os.path.join(env["CLAUDE_SWITCH_HOME"], "journal.json"), "w", encoding="utf-8") as f:
+            json.dump({"op": "switch", "step": "saved", "target": A, "source": B}, f)
+        journal = os.path.join(env["CLAUDE_SWITCH_HOME"], "journal.json")
+
+        skip_reason = None
+        if os.name == "nt":
+            try:
+                locked = _lock_file_windows(os.path.join(app, "Cookies"))
+            except OSError as e:
+                skip_reason = f"could not lock file: {e}"
+        else:
+            if hasattr(os, "geteuid") and os.geteuid() == 0:
+                skip_reason = "running as root can delete inside a read-only folder"
+            else:
+                os.chmod(app, stat.S_IRUSR | stat.S_IXUSR)
+
+        if skip_reason:
+            print(f"  skip recover failure case: {skip_reason}")
+        else:
+            r = run_cli(env, "recover")
+            out = None
+            try:
+                out = json.loads(r.stdout)
+            except ValueError:
+                pass
+            check("recover returns JSON, not a traceback",
+                  r.returncode == 0 and isinstance(out, dict), (r.stdout + r.stderr)[:200])
+            check("recover reports ok:false", isinstance(out, dict) and out.get("ok") is False, str(out))
+            msg = (out or {}).get("message", "")
+            check("recover message says to close Claude and run recover again",
+                  "Close Claude" in msg and "recover again" in msg, msg)
+            check("journal is kept after failed rollback", os.path.exists(journal))
+            check("Cookies is still there after failed rollback",
+                  os.path.exists(os.path.join(app, "Cookies")))
+
+            if os.name == "nt":
+                kernel32, handle = locked
+                kernel32.CloseHandle(handle)
+                locked = None
+            else:
+                os.chmod(app, 0o755)
+            out = run_json(env, "recover")
+            check("recover succeeds once the file can be removed",
+                  out.get("ok") is True and out.get("action") == "rolled back", str(out))
+            check("journal removed after success", not os.path.exists(journal))
+            check("rollback restored the last-state login", cookie_value(app) == "cookieA")
+    finally:
+        if locked is not None:
+            try:
+                locked[0].CloseHandle(locked[1])
+            except Exception:
+                pass
+        if env:
+            try:
+                os.chmod(env["CLAUDE_APP_DIR"], 0o755)
+            except Exception:
+                pass
+        cleanup(tmp)
+
+
+# ---------- 6. cookie decryption per platform ----------
+
+def _cookie_db(path, version, rows):
+    if os.path.exists(path):
+        os.remove(path)
+    con = sqlite3.connect(path)
+    con.execute("create table meta(key, value)")
+    con.execute("insert into meta values('version', ?)", (str(version),))
+    con.execute("create table cookies(host_key, name, encrypted_value)")
+    for host, name, blob in rows:
+        con.execute("insert into cookies values(?, ?, ?)", (host, name, blob))
+    con.commit()
+    con.close()
+
+
+def test_decryption():
+    heading("cookie decryption (Linux peanuts, Windows AES-GCM, macOS openssl)")
+    tmp = tempfile.mkdtemp(prefix="engine-platform-")
+    try:
+        env = make_env(tmp)
+        mod = load_engine(env, "engine_decrypt")
+        try:
+            from cryptography.hazmat.primitives import padding as sym_padding
+            from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+            from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+            crypto_ok = True
+        except Exception:
+            crypto_ok = False
+
+        if not crypto_ok:
+            print("  skip AES decryption cases: cryptography is not installed")
+
+        if crypto_ok:
+            # Linux: PBKDF2(SHA1, "peanuts", "saltysalt", 1), AES-128-CBC, IV 16 spaces
+            key = hashlib.pbkdf2_hmac("sha1", b"peanuts", b"saltysalt", 1, 16)
+            padder = sym_padding.PKCS7(128).padder()
+            plain = hashlib.sha256(b".claude.ai").digest() + b"sk-ant-LINUX"
+            padded = padder.update(plain) + padder.finalize()
+            enc = Cipher(algorithms.AES(key), modes.CBC(b" " * 16)).encryptor()
+            ct = enc.update(padded) + enc.finalize()
+            db = os.path.join(tmp, "linux-cookies.db")
+            _cookie_db(db, 24, [(".claude.ai", "sessionKey", b"v10" + ct)])
+            out = mod.decrypt_cookies_linux(db)
+            check("Linux peanuts path decrypts a synthetic v10 cookie",
+                  out.get("sessionKey") == "sk-ant-LINUX", str(out))
+
+            # Windows: AES-256-GCM, v10 blob: 3-byte prefix + 12-byte IV + 16-byte tag
+            wkey = bytes(range(32))
+            nonce = bytes(range(12))
+            wplain = hashlib.sha256(b".claude.ai").digest() + b"sk-ant-WINDOWS"
+            ct_tag = AESGCM(wkey).encrypt(nonce, wplain, None)
+            db = os.path.join(tmp, "windows-cookies.db")
+            _cookie_db(db, 24, [(".claude.ai", "sessionKey", b"v10" + nonce + ct_tag)])
+            out = mod.decrypt_cookies_windows(db, wkey)
+            check("Windows AES-256-GCM path decrypts a synthetic v10 cookie",
+                  out.get("sessionKey") == "sk-ant-WINDOWS", str(out))
+
+            # app-bound (v20) values and Local State app_bound_encrypted_key are distinct
+            _cookie_db(db, 24, [(".claude.ai", "sessionKey", b"v20" + b"\0" * 40)])
+            ab_err = None
+            try:
+                mod.decrypt_cookies_windows(db, wkey)
+            except ValueError as e:
+                ab_err = str(e)
+            check("Windows app-bound v20 cookie gives decrypt-app-bound", ab_err == "decrypt-app-bound", str(ab_err))
+            ls = os.path.join(tmp, "Local State")
+            with open(ls, "w", encoding="utf-8") as f:
+                json.dump({"os_crypt": {"app_bound_encrypted_key": "RFBBUEkAAAA="}}, f)
+            ab_err = None
+            try:
+                mod.windows_local_state_key(ls)
+            except ValueError as e:
+                ab_err = str(e)
+            check("Windows Local State app-bound key gives decrypt-app-bound",
+                  ab_err == "decrypt-app-bound", str(ab_err))
+
+        # macOS: /usr/bin/openssl path (only where openssl exists)
+        if os.path.exists("/usr/bin/openssl"):
+            key = hashlib.pbkdf2_hmac("sha1", b"test-pw", b"saltysalt", 1003, 16)
+            plain = hashlib.sha256(b".claude.ai").digest() + b"sk-ant-MAC"
+            r = subprocess.run(["/usr/bin/openssl", "enc", "-aes-128-cbc", "-nosalt", "-K", key.hex(),
+                                "-iv", "20" * 16], input=plain, capture_output=True, check=True)
+            db = os.path.join(tmp, "mac-cookies.db")
+            _cookie_db(db, 24, [(".claude.ai", "sessionKey", b"v10" + r.stdout)])
+            out = mod.decrypt_cookies_macos(db, "test-pw")
+            check("macOS openssl path decrypts a synthetic v10 cookie",
+                  out.get("sessionKey") == "sk-ant-MAC", str(out))
+        else:
+            print("  skip macOS openssl case: /usr/bin/openssl is not present")
+
+        # Off macOS usage-cookies takes no stdin password (errors per account, never FAIL)
+        if not mod.IS_MAC:
+            app = env["CLAUDE_APP_DIR"]
+            acc = "aaaaaaaa-1111-4111-8111-111111111111"
+            os.makedirs(app, exist_ok=True)
+            with open(os.path.join(app, "config.json"), "w", encoding="utf-8") as f:
+                json.dump({"lastKnownAccountUuid": acc, "oauth:tokenCacheV2": f"tok-{acc}"}, f)
+            _cookie_db(os.path.join(app, "Cookies"), 24,
+                       [(".claude.ai", "sessionKey", b"v10" + b"not-a-cookie")])
+            r = run_cli(env, "usage-cookies", input="")
+            ok = r.returncode == 0
+            try:
+                out = json.loads(r.stdout) if ok else {}
+                ok = ok and acc in (out.get("accounts") or {})
+            except ValueError:
+                ok = False
+            check("usage-cookies does not require a stdin password off macOS",
+                  ok, (r.stdout + r.stderr)[:200])
+    finally:
+        cleanup(tmp)
+
+
+def test_uninstall_and_update_off_mac():
+    heading("uninstall links and update-install off macOS")
+    if sys.platform == "darwin":
+        print("  skip: macOS uninstall is covered by tests/install_test.sh")
+        return
+    tmp = tempfile.mkdtemp(prefix="engine-platform-")
+    try:
+        env = make_env(tmp, LOCALAPPDATA=None)
+        home = env["HOME"]
+        bindir = os.path.join(home, "bin") if os.name == "nt" else os.path.join(home, ".local", "bin")
+        os.makedirs(bindir, exist_ok=True)
+        if os.name == "nt":
+            own = os.path.join(bindir, "claude-switch.cmd")
+            user = os.path.join(bindir, "claude-accounts.cmd")
+            with open(own, "w", encoding="utf-8") as f:
+                f.write("@echo off\r\nrem claude-switch shim\r\n")
+            with open(user, "w", encoding="utf-8") as f:
+                f.write("@echo off\r\necho a script the user wrote\r\n")
+        else:
+            own = os.path.join(bindir, "claude-switch")
+            user = os.path.join(bindir, "claude-accounts")
+            os.symlink("/opt/Claude Accounts.app/Contents/Resources/claude-switch", own)
+            with open(user, "w", encoding="utf-8") as f:
+                f.write("#!/bin/sh\necho a script the user wrote\n")
+        data_file = os.path.join(env["CLAUDE_SWITCH_HOME"], "profiles", "x", "meta.json")
+        bk_file = os.path.join(env["CLAUDE_SWITCH_BACKUPS"], "2026-01-01", "local_a.json")
+        os.makedirs(os.path.dirname(data_file), exist_ok=True)
+        os.makedirs(os.path.dirname(bk_file), exist_ok=True)
+        with open(data_file, "w", encoding="utf-8") as f:
+            f.write("{}")
+        with open(bk_file, "w", encoding="utf-8") as f:
+            f.write("{}")
+        out = run_json(env, "uninstall")
+        check("uninstall succeeds", out.get("ok") is True, str(out))
+        check("...removes our own link", not os.path.lexists(own), str(out.get("removed")))
+        check("...keeps a user's own file", os.path.exists(user))
+        check("...keeps data and backups", os.path.exists(data_file) and os.path.exists(bk_file))
+        check("...names the app uninstaller",
+              "system uninstaller" in (out.get("app") or ""), str(out.get("app")))
+        r = run_cli(env, "update-install", "v1.2.0")
+        check("update-install off macOS points to the app itself",
+              r.returncode == 1 and "updates come from the app itself" in r.stderr, r.stderr.strip())
+    finally:
+        cleanup(tmp)
+
+
+def main():
+    test_switch_unicode()
+    test_bad_config_keeps_login()
+    test_lock_busy()
+    test_backup_restore()
+    test_recover_failure()
+    test_decryption()
+    test_uninstall_and_update_off_mac()
+    print()
+    print(f"{PASS} passed, {FAIL} failed")
+    return 1 if FAIL else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

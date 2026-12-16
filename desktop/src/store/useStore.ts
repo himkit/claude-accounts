@@ -871,11 +871,9 @@ export function initStore(): void {
     }
     if (!store.getState().welcomeDone) store.setState({ welcomeDone: defaultPrefs.getWelcomeDone() });
 
-    try {
-      await defaultNotifier.start();
-    } catch {
-      // notifications stay off
-    }
+    // The notification permission is asked without waiting: the system dialog waits for the user,
+    // and the first refresh and tick must not wait for it (notifications start once it is answered).
+    void defaultNotifier.start().catch(() => undefined);
     void defaultShortcuts.apply(defaultShortcutHandlers).catch(() => undefined);
 
     await store.getState().refresh();
