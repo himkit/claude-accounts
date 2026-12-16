@@ -4,6 +4,8 @@
 
 A macOS menu bar app that switches the **Claude desktop app** between your accounts with one click. You sign in to each account one time. You do not lose sessions.
 
+A **window app for Windows and Linux** with the same engine is in [`desktop/`](desktop/README.md) (Tauri 2 + React; see [Windows and Linux](#windows-and-linux)).
+
 <p>
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/panel-dark.png">
@@ -104,6 +106,23 @@ To read the script first, open [install-release.sh](scripts/install-release.sh).
 5. Adds the login item and opens the app.
 
 **Why the script removes the quarantine flag:** the app is not notarized by Apple. Notarization needs a paid Apple Developer account. Without it, macOS blocks a downloaded app that has the quarantine flag and says that it "cannot be opened". The script removes the flag only from this app, after it checks the sha256 of the download. The sha256 file comes from the same release, so it catches a corrupted download, not a tampered release: the releases are unsigned. If you prefer to do it by hand, use the steps above.
+
+### Windows and Linux
+
+The Windows and Linux app (`desktop/`) is a normal window, not a menu bar. It uses the same
+engine as the macOS app, so saved logins, the journal and the backups work the same way; the
+engine's paths, lock, process handling and cookie decryption per platform are in
+[docs/engine-platforms.md](docs/engine-platforms.md). The app keeps running in the tray when
+you close the window, so the 5-minute login save and the backups continue; **Quit** is in the
+tray menu.
+
+It is in development. Until it is on the releases page, the [Desktop workflow](.github/workflows/desktop.yml)
+builds it on every push: `.deb` and `.AppImage` on Linux, `.exe` (NSIS) and `.msi` on Windows,
+as workflow artifacts. To build it yourself, see [desktop/README.md](desktop/README.md).
+
+What is not there yet: the in-app updater (the app opens the releases page instead), the
+command-line link, and a signed build, so Windows SmartScreen and some Linux desktops ask
+before the first start.
 
 ## How it stores logins
 
@@ -226,11 +245,17 @@ tests/crash_test.sh                # stop the engine at each switch step, then r
 tests/sync_property_test.py 500    # sync rules on random stores
 tests/install_test.sh              # installer in a fake HOME (run ARCHS=arm64 scripts/build.sh first)
 tests/ocr_check_test.sh            # the screenshot text check
+python3 tests/engine_platform_test.py  # engine on macOS, Linux and Windows (plain Python)
 swift run CoreTests                # app logic tests
 scripts/build.sh                   # universal build into ./build (ARCHS=arm64 for a fast one)
 scripts/screenshots.sh             # README screenshots, with a demo engine and demo data
 swift scripts/ocr-check.swift --expect alex@example.com docs/screenshots/*.png
 ```
+
+The Windows and Linux app in `desktop/`: `npm install && npm run tauri dev` runs it with the
+engine from `engine/`; `npm test` runs its logic tests; `scripts/build-sidecar.sh` (in
+`desktop/`) packs the engine, then `npm run tauri build` makes the installer. Details:
+[desktop/README.md](desktop/README.md).
 
 `scripts/screenshots.sh` builds a copy of the app with `scripts/demo/claude-switch` as its engine. The demo engine prints fixed demo data and reads no files. `scripts/ocr-check.swift` reads all text in the PNGs with the macOS Vision framework. It fails on any email that is not `@example.com`, on any `--deny` pattern, and when an `--expect` text is missing.
 
@@ -240,9 +265,11 @@ Layout:
 engine/claude-switch          Python engine (all file work; the app calls it)
 Sources/ClaudeAccountsCore/   models, engine client, rules (no UI)
 Sources/ClaudeAccounts/       SwiftUI menu bar app
+desktop/                      Windows and Linux window app (Tauri 2 + React + TypeScript)
 tests/                        engine, crash, sync, install and app logic tests
 scripts/                      build, install, screenshots, OCR check
 ARCHITECTURE.md               architecture overview generated from the code knowledge graph
+docs/engine-platforms.md      how the engine works on macOS, Linux and Windows
 ```
 
 How the parts fit together: [ARCHITECTURE.md](ARCHITECTURE.md).
