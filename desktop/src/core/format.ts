@@ -129,7 +129,7 @@ export function relative(t: number, now: number = Date.now() / 1000): string {
   return fmt(Math.floor(diff / 31557600), "year");
 }
 
-/** "4:50 PM" or "Mon 8:30 PM": the time when a limit resets (today → time only, else weekday + time). */
+/** "4:50 PM" today, else "Mon 4:50 PM" (like the macOS app: en_US, h:mm a / EEE h:mm a). */
 export function resetTime(t: number, now: number, timeZone?: string): string {
   const date = new Date(t * 1000);
   const sameDay = (a: Date, b: Date) =>
@@ -137,7 +137,7 @@ export function resetTime(t: number, now: number, timeZone?: string): string {
   const opts: Intl.DateTimeFormatOptions = sameDay(date, new Date(now * 1000))
     ? { hour: "numeric", minute: "2-digit" }
     : { weekday: "short", hour: "numeric", minute: "2-digit" };
-  return new Intl.DateTimeFormat(undefined, { ...opts, timeZone }).format(date);
+  return new Intl.DateTimeFormat("en-US", { ...opts, timeZone }).format(date);
 }
 
 /** The bar label of a limit kind: "5h", "Week", the model name of a scoped limit, or the kind in words. */

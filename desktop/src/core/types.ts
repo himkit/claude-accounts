@@ -171,6 +171,8 @@ export interface Status {
   pendingRecovery: boolean;
   /** A switch runs now in another engine process (the lock is held); absent from older engines. */
   switchRunning?: boolean;
+  /** Folders the engine uses (newer engines); shown in Settings and in the uninstall text. */
+  paths?: { app: string; base: string; backups: string };
   settings: EngineSettings;
   accounts: Account[];
   paused: PausedSession[];
