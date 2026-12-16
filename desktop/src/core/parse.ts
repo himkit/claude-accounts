@@ -268,6 +268,8 @@ export function parseUpdateInfo(input: unknown): UpdateInfo {
 }
 
 export interface RecoverResult {
+  ok: boolean;
+  message: string | null;
   recovered: boolean;
   op: string | null;
   action: string | null;
@@ -278,6 +280,8 @@ export interface RecoverResult {
 export function parseRecover(input: unknown): RecoverResult {
   const o = asInput(input, "recover");
   return {
+    ok: boolOr(o.ok, true),
+    message: optString(o.message),
     recovered: boolOr(o.recovered, false),
     op: optString(o.op),
     action: optString(o.action),

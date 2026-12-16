@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Check, Download, Star } from "lucide-react";
 import { useAppStore } from "~/store";
 import { useUiStore } from "~/store/ui";
+import { openExternal } from "~/views/external";
 
 const REPO = "https://github.com/himkit/claude-accounts";
 const RELEASES = "https://github.com/himkit/claude-accounts/releases";
@@ -80,9 +81,13 @@ export function AboutTab() {
         >
           <Star size={13} /> Repository
         </button>
-        <a href={RELEASES} target="_blank" rel="noreferrer" className="text-accent-ink underline">
+        <button
+          type="button"
+          onClick={() => openExternal(RELEASES)}
+          className="text-accent-ink underline"
+        >
           Releases
-        </a>
+        </button>
         <button
           type="button"
           onClick={() => ui.setGuideOpen(true)}
@@ -95,9 +100,13 @@ export function AboutTab() {
         Free and open source. Unofficial. Not made by or affiliated with Anthropic.
       </p>
       <p className="mt-1 text-[12px] text-faint">
-        <a href={REPO} target="_blank" rel="noreferrer" className="underline">
+        <button
+          type="button"
+          onClick={() => openExternal(REPO)}
+          className="underline"
+        >
           github.com/himkit/claude-accounts
-        </a>
+        </button>
       </p>
     </div>
   );

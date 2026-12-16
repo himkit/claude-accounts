@@ -271,6 +271,45 @@ describe("refresh and recover", () => {
     await s(h).refresh();
     expect(s(h).banner).toEqual({ kind: "error", text: "cannot recover" });
   });
+
+  it("shows the error banner when recover returns ok=false with exit 0", async () => {
+    const h = harness({ status: makeStatus({ pendingRecovery: true }) });
+    h.responses.set("recover", {
+      ok: true,
+      output: JSON.stringify({
+        ok: false,
+        message: "Recovery did not finish. Close Claude and run recover again.",
+      }),
+    });
+    await s(h).refresh();
+    expect(s(h).banner).toEqual({
+      kind: "error",
+      text: "Recovery did not finish. Close Claude and run recover again.",
+    });
+    expect(s(h).busy).toBeNull();
+    expect(parseCalls(h.calls, "recover").length).toBe(1);
+  });
+
+  it("does not retry a failed recover within 60 s, then retries after 60 s", async () => {
+    let t = 1000;
+    const h = harness({ status: makeStatus({ pendingRecovery: true }), now: () => t });
+    h.responses.set("recover", {
+      ok: true,
+      output: JSON.stringify({ ok: false, message: "Recovery did not finish." }),
+    });
+    await s(h).refresh();
+    expect(parseCalls(h.calls, "recover").length).toBe(1);
+    expect(s(h).banner).toEqual({ kind: "error", text: "Recovery did not finish." });
+
+    t = 1059;
+    await s(h).refresh();
+    expect(parseCalls(h.calls, "recover").length).toBe(1);
+    expect(s(h).banner).toEqual({ kind: "error", text: "Recovery did not finish." });
+
+    t = 1061;
+    await s(h).refresh();
+    expect(parseCalls(h.calls, "recover").length).toBe(2);
+  });
 });
 
 describe("switch flow", () => {
@@ -354,6 +393,25 @@ describe("switch flow", () => {
     await s(h).confirmSwitch();
     expect(s(h).banner).toEqual({ kind: "error", text: "Claude did not quit." });
     expect(parseCalls(h.calls, "verify").length).toBe(0);
+  });
+
+  it("switchToNext shows the hidden window before requesting the switch", async () => {
+    const h = harness();
+    await s(h).refresh();
+    const order: string[] = [];
+    const origRequestSwitch = s(h).requestSwitch;
+    h.store.setState({
+      requestSwitch: (a) => {
+        order.push("requestSwitch");
+        origRequestSwitch(a);
+      },
+    });
+    h.showWindow.mockImplementation(async () => {
+      order.push("showWindow");
+    });
+    await s(h).switchToNext();
+    expect(order).toEqual(["showWindow", "requestSwitch"]);
+    expect(s(h).pendingSwitch?.id).toBe(B);
   });
 
   it("switchToNext requests the next account or notifies when none fits", async () => {
@@ -617,12 +675,30 @@ describe("live usage gating", () => {
     expect(h.liveUsageFetch).toHaveBeenCalledTimes(1);
   });
 
+  it("sets a problem and keeps the cache when live_usage_fetch returns {}", async () => {
+    const prefs = createPrefs(memoryStorage());
+    const old = {
+      [A]: { limits: [{ kind: "session" as const, percent: 42, resetsAt: null, label: null }], readAt: 500, error: null },
+    };
+    prefs.setLiveCache(old);
+    const h = harness({ prefs });
+    await s(h).refresh();
+    h.setLive({});
+    await s(h).refreshLiveUsage({ force: true });
+    expect(s(h).liveUsageProblem).toBe("Live usage could not be read. Try again later.");
+    expect(s(h).liveCache).toEqual(old);
+    expect(prefs.getLiveCache()).toEqual(old);
+  });
+
   it("records a problem when the fetch throws and clears it on the next good read", async () => {
     const h = harness();
     await s(h).refresh();
     h.liveUsageFetch.mockRejectedValueOnce(new Error("keychain locked"));
     await s(h).refreshLiveUsage({ force: true });
     expect(s(h).liveUsageProblem).toBe("keychain locked");
+    h.setLive({
+      [A]: { ok: true, limits: [{ kind: "session", percent: 10, resetsAt: null, label: null }], error: null },
+    });
     await s(h).refreshLiveUsage({ force: true });
     expect(s(h).liveUsageProblem).toBeNull();
   });
@@ -991,6 +1067,25 @@ describe("prefs-backed settings and host actions", () => {
     const handlers = h.shortcuts.apply.mock.calls[0][0] as { openPanel: () => void; nextAccount: () => void };
     handlers.nextAccount();
     await Promise.resolve();
+  });
+
+  it("keepRunning defaults to false on Linux without a stored pref", () => {
+    const h = harness({ platform: "linux" });
+    expect(s(h).keepRunning).toBe(false);
+  });
+
+  it("keepRunning defaults to true on Windows without a stored pref", () => {
+    const h = harness({ platform: "windows" });
+    expect(s(h).keepRunning).toBe(true);
+  });
+
+  it("keepRunning stored pref wins over the platform default", () => {
+    const onLinux = createPrefs(memoryStorage());
+    onLinux.setKeepRunning(true);
+    expect(s(harness({ platform: "linux", prefs: onLinux })).keepRunning).toBe(true);
+    const onMac = createPrefs(memoryStorage());
+    onMac.setKeepRunning(false);
+    expect(s(harness({ platform: "macos", prefs: onMac })).keepRunning).toBe(false);
   });
 
   it("setKeepRunning persists, calls the host and reports failures", async () => {
