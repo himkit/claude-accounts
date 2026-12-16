@@ -15,6 +15,9 @@ use tauri::{Manager, WindowEvent};
 
 /// Keep the app (tick, notifications) running when the window is closed. Default on.
 static KEEP_RUNNING: AtomicBool = AtomicBool::new(true);
+/// False when the tray icon could not be created: then nothing could reopen a hidden window,
+/// so closing it quits the app whatever the preference says.
+static TRAY_AVAILABLE: AtomicBool = AtomicBool::new(false);
 
 /// Run one engine command. `input` goes to the engine's stdin, never into its arguments.
 #[tauri::command]
@@ -134,6 +137,7 @@ fn open_path(app: tauri::AppHandle, path: String) -> Result<(), String> {
 
 #[tauri::command]
 fn set_keep_running(value: bool) {
+    let value = value && TRAY_AVAILABLE.load(Ordering::SeqCst);
     KEEP_RUNNING.store(value, Ordering::SeqCst);
 }
 
@@ -166,31 +170,43 @@ pub fn run() {
             use tauri::menu::{Menu, MenuItem};
             use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 
-            let icon = tauri::image::Image::from_bytes(include_bytes!("../icons/32x32.png"))?;
-            let show_item =
-                MenuItem::with_id(app, "show", "Show Claude Accounts", true, None::<&str>)?;
-            let quit_item = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&show_item, &quit_item])?;
-            TrayIconBuilder::with_id("main-tray")
-                .icon(icon)
-                .menu(&menu)
-                .show_menu_on_left_click(false)
-                .on_menu_event(|app, event| match event.id().as_ref() {
-                    "show" => show_main(app),
-                    "quit" => app.exit(0),
-                    _ => {}
-                })
-                .on_tray_icon_event(|tray, event| {
-                    if let TrayIconEvent::Click {
-                        button: MouseButton::Left,
-                        button_state: MouseButtonState::Up,
-                        ..
-                    } = event
-                    {
-                        show_main(tray.app_handle());
-                    }
-                })
-                .build(app)?;
+            let tray = || -> tauri::Result<()> {
+                let icon = tauri::image::Image::from_bytes(include_bytes!("../icons/32x32.png"))?;
+                let show_item =
+                    MenuItem::with_id(app, "show", "Show Claude Accounts", true, None::<&str>)?;
+                let quit_item = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
+                let menu = Menu::with_items(app, &[&show_item, &quit_item])?;
+                TrayIconBuilder::with_id("main-tray")
+                    .icon(icon)
+                    .menu(&menu)
+                    .show_menu_on_left_click(false)
+                    .on_menu_event(|app, event| match event.id().as_ref() {
+                        "show" => show_main(app),
+                        "quit" => app.exit(0),
+                        _ => {}
+                    })
+                    .on_tray_icon_event(|tray, event| {
+                        if let TrayIconEvent::Click {
+                            button: MouseButton::Left,
+                            button_state: MouseButtonState::Up,
+                            ..
+                        } = event
+                        {
+                            show_main(tray.app_handle());
+                        }
+                    })
+                    .build(app)?;
+                Ok(())
+            };
+            // A desktop without a tray host (GNOME without the extension, no D-Bus session) must
+            // still get the window: then closing it quits, since nothing could bring it back.
+            match tray() {
+                Ok(()) => TRAY_AVAILABLE.store(true, Ordering::SeqCst),
+                Err(error) => {
+                    KEEP_RUNNING.store(false, Ordering::SeqCst);
+                    eprintln!("tray icon unavailable, closing the window quits: {error}");
+                }
+            }
             Ok(())
         })
         .on_window_event(|window, event| {
