@@ -46,6 +46,8 @@ export interface AppStore {
   /** The dry-run result the user must confirm before the real sync. */
   syncPreview: SyncResult | null;
   launchAtLogin: boolean;
+  /** Keep running (tick, notifications) when the window is closed; a tray icon reopens it. */
+  keepRunning: boolean;
   shortcuts: Record<ShortcutKey, boolean>;
   usageWarningOn: boolean;
   successfulSwitches: number;
@@ -85,6 +87,7 @@ export interface AppStore {
   setShowHidden(v: boolean): void;
   setUsageWarning(on: boolean): void;
   setLaunchAtLogin(on: boolean): Promise<void>;
+  setKeepRunning(on: boolean): Promise<void>;
   setShortcut(key: ShortcutKey, on: boolean): void;
   answerStarRequest(star: boolean): void;
   closeWhatsNew(open: boolean): void;
