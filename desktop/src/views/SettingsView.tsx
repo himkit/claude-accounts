@@ -40,7 +40,7 @@ export function SettingsView() {
       <div className="flex min-h-0 flex-1">
         <nav
           aria-label="Settings sections"
-          className="w-40 shrink-0 overflow-y-auto border-r border-line bg-surface px-2 py-3"
+          className="w-36 shrink-0 overflow-y-auto border-r border-line bg-surface px-2 py-3"
         >
           <ul className="space-y-0.5">
             {TABS.map((t) => (
@@ -68,7 +68,7 @@ export function SettingsView() {
             ))}
           </ul>
         </nav>
-        <div className="min-w-0 flex-1 overflow-y-auto px-5 py-4" role="tabpanel">
+        <div className="min-w-0 flex-1 overflow-y-auto overflow-x-hidden px-4 py-4" role="tabpanel">
           {tab === "general" && <GeneralTab />}
           {tab === "accounts" && <AccountsTab />}
           {tab === "sync" && <SyncTab />}
