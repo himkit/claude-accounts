@@ -489,7 +489,7 @@ struct MenuView: View {
                 case 36: // Enter: only swallow when acting on our own focus
                     if keyFocus != nil { activateFocused(); return nil }
                     return event
-                case 53: store.panelWindow?.orderOut(nil); return nil // Esc
+                case 53: store.closePanel(); return nil // Esc
                 default: return event
                 }
             }

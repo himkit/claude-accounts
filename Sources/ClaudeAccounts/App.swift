@@ -4,7 +4,7 @@ import ClaudeAccountsCore
 
 @main
 struct ClaudeAccountsApp: App {
-    @StateObject private var store = Store()
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
 
     init() {
         let args = CommandLine.arguments
@@ -57,22 +57,47 @@ struct ClaudeAccountsApp: App {
     }
 
     var body: some Scene {
-        MenuBarExtra {
-            MenuView().environmentObject(store)
-        } label: {
-            HStack(spacing: 4) {
-                if store.menuBarBadge > 0 {
-                    Image(systemName: "exclamationmark.circle.fill")
-                    Text("\(store.menuBarBadge)")
-                } else {
-                    // Original spark glyph (template); title text stays optional.
-                    Image(nsImage: MenuBarGlyph.image).renderingMode(.template)
-                    if !store.menuBarTitle.isEmpty { Text(store.menuBarTitle) }
-                }
-            }
-        }
-        .menuBarExtraStyle(.window)
+        // The menu bar icon and its panel are AppKit (MenuBar.swift), not a MenuBarExtra: that
+        // closes its panel when the menu bar auto-hides, and ends a menu-bar-only app when macOS
+        // takes the icon off the bar. The Settings and Welcome windows are the Store's own
+        // NSWindows (issue #22), so this scene is never shown.
+        Settings { EmptyView() }
     }
+}
+
+@MainActor
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    private var store: Store?
+    private var menuBar: MenuBar?
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        guard !RenderMode.isOn() else { return }  // a debug render draws one PNG and exits
+        let store = Store()
+        self.store = store
+        let bar = MenuBar(store: store)
+        store.menuBar = bar
+        bar.install()
+        menuBar = bar
+        DispatchQueue.main.async { self.dropSettingsMenuItem() }
+    }
+
+    func applicationDidBecomeActive(_ notification: Notification) { dropSettingsMenuItem() }
+
+    /// SwiftUI's default app menu has "Settings… ⌘," for the empty Settings scene; the app has
+    /// its own Settings window, so that item would open a blank window. SwiftUI installs the menu
+    /// after launch, so this is tried again on the first activation.
+    private func dropSettingsMenuItem() {
+        guard let appMenu = NSApp.mainMenu?.items.first?.submenu else { return }
+        for item in appMenu.items where item.keyEquivalent == "," { appMenu.removeItem(item) }
+    }
+
+    /// A click on the Dock icon (shown only while macOS hides the menu bar icon) opens the panel.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        store?.openPanel()
+        return false
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 }
 
 /// Offscreen window for debug renders. It acts as the key window, so controls show their accent colors.

@@ -316,26 +316,18 @@ final class Store: ObservableObject {
         didSet { Dialog.panel = panelWindow }
     }
 
-    /// The menu bar icon. A click on it opens or closes the panel.
-    private func statusButton() -> NSStatusBarButton? {
-        func button(in v: NSView?) -> NSStatusBarButton? {
-            guard let v else { return nil }
-            if let b = v as? NSStatusBarButton { return b }
-            return v.subviews.lazy.compactMap { button(in: $0) }.first
-        }
-        return NSApp.windows.lazy.filter { $0.className.contains("StatusBar") }.compactMap { button(in: $0.contentView) }.first
-    }
+    /// The menu bar icon and its panel (MenuBar.swift); set by the app delegate.
+    weak var menuBar: MenuBar?
 
     /// ⌃⌥⌘C: open the panel, as a click on the menu bar icon does.
     func openPanel() {
         NSApp.activate(ignoringOtherApps: true)
-        statusButton()?.performClick(nil)
+        menuBar?.open()
     }
 
     /// Close the panel, so a window opened from it is not hidden behind it.
     func closePanel() {
-        guard panelWindow?.isVisible == true else { return }
-        statusButton()?.performClick(nil)
+        menuBar?.close()
     }
 
     /// Turns a shortcut on or off (Settings → General).
