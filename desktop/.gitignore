@@ -8,6 +8,8 @@ pnpm-debug.log*
 lerna-debug.log*
 
 node_modules
+.venv-sidecar
+build
 dist
 dist-ssr
 *.local
@@ -22,3 +24,6 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
+
+# PyInstaller sidecar output (desktop/scripts/build-sidecar.sh)
+src-tauri/resources/
