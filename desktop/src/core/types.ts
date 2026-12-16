@@ -169,6 +169,8 @@ export interface Status {
   versionTested: boolean;
   layoutProblems: string[];
   pendingRecovery: boolean;
+  /** A switch runs now in another engine process (the lock is held); absent from older engines. */
+  switchRunning?: boolean;
   settings: EngineSettings;
   accounts: Account[];
   paused: PausedSession[];
