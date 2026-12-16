@@ -193,16 +193,50 @@ describe("parseUpdateInfo", () => {
 });
 
 describe("parseRecover", () => {
-  it("parses recovered, op, action and step", () => {
-    expect(parseRecover({ recovered: true, op: "remove", action: "finished", step: "moved", extra: 1 })).toEqual({
+  it("parses ok, message, recovered, op, action and step", () => {
+    expect(
+      parseRecover({
+        ok: true,
+        message: null,
+        recovered: true,
+        op: "remove",
+        action: "finished",
+        step: "moved",
+        extra: 1,
+      }),
+    ).toEqual({
+      ok: true,
+      message: null,
       recovered: true,
       op: "remove",
       action: "finished",
       step: "moved",
     });
   });
-  it("defaults missing fields to false and null", () => {
-    expect(parseRecover({})).toEqual({ recovered: false, op: null, action: null, step: null });
+  it("keeps a failed recovery's ok=false and message", () => {
+    expect(
+      parseRecover({
+        ok: false,
+        message: "Recovery did not finish. Close Claude and run recover again.",
+      }),
+    ).toEqual({
+      ok: false,
+      message: "Recovery did not finish. Close Claude and run recover again.",
+      recovered: false,
+      op: null,
+      action: null,
+      step: null,
+    });
+  });
+  it("defaults missing fields to ok=true, message null, recovered false", () => {
+    expect(parseRecover({})).toEqual({
+      ok: true,
+      message: null,
+      recovered: false,
+      op: null,
+      action: null,
+      step: null,
+    });
   });
   it("rejects non-objects", () => {
     expect(() => parseRecover("nope")).toThrow();

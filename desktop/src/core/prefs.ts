@@ -78,7 +78,8 @@ export interface Prefs {
   setShortcuts(value: Partial<Record<ShortcutKey, boolean>>): void;
   setShortcut(key: ShortcutKey, on: boolean): void;
 
-  getKeepRunning(): boolean;
+  /** Undefined when the user never chose; the store picks the platform default. */
+  getKeepRunning(): boolean | undefined;
   setKeepRunning(on: boolean): void;
 
   getNotifiedPausedSessions(): string[];
@@ -232,7 +233,10 @@ export function createPrefs(storage: StorageLike = browserStorage()): Prefs {
       prefs.setShortcuts({ [key]: on } as Partial<Record<ShortcutKey, boolean>>);
     },
 
-    getKeepRunning: () => getBool(PREFS_KEYS.keepRunning, true),
+    getKeepRunning(): boolean | undefined {
+      const v = parseRaw(getRaw(PREFS_KEYS.keepRunning));
+      return typeof v === "boolean" ? v : undefined;
+    },
     setKeepRunning: (on) => setBool(PREFS_KEYS.keepRunning, on),
 
     getNotifiedPausedSessions: () => getStrings(PREFS_KEYS.notifiedPausedSessions),

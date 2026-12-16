@@ -124,10 +124,12 @@ export function createAppStore(deps: AppStoreDeps): StateCreator<AppStore, [], [
       });
 
     let recovering = false;
+    let lastRecoverAttempt: number | null = null;
     let liveUsageRunning = false;
     let nextRunning = false;
     let lastLiveAttempt: number | null = null;
     let lastUpdateCheck: number | null = null;
+    const showWindow = deps.showWindow ?? showCurrentWindow;
 
     type Derived = Pick<
       AppStore,
@@ -154,6 +156,8 @@ export function createAppStore(deps: AppStoreDeps): StateCreator<AppStore, [], [
     const initialLiveCache = prefs.getLiveCache();
     const initialSwitches = prefs.getSuccessfulSwitches();
     const initialShortcuts = prefs.getShortcuts();
+    const initialPlatform = deps.platform ?? "macos";
+    const initialKeepRunning = prefs.getKeepRunning() ?? initialPlatform !== "linux";
     const initialAppVersion = deps.appVersion ?? "";
     let initialWhatsNew: string | null = null;
     if (initialAppVersion) {
@@ -165,7 +169,7 @@ export function createAppStore(deps: AppStoreDeps): StateCreator<AppStore, [], [
 
     const shortcutHandlers: ShortcutHandlers = {
       openPanel: () => {
-        if (deps.showWindow) void deps.showWindow().catch(() => undefined);
+        void showWindow().catch(() => undefined);
       },
       nextAccount: () => {
         void get().switchToNext();
@@ -242,16 +246,26 @@ export function createAppStore(deps: AppStoreDeps): StateCreator<AppStore, [], [
         update({ busy: "Repairing an unfinished switch…" });
         const r = await get().run(["recover"]);
         update({ busy: null });
+        let failed = !r.ok;
         if (r.ok) {
           try {
-            const msg = recoverMessage(parseRecover(r.output));
-            if (msg) update({ banner: { kind: "warning", text: msg } });
+            const parsed = parseRecover(r.output);
+            if (parsed.ok === false) {
+              failed = true;
+              update({
+                banner: { kind: "error", text: parsed.message ?? "Recovery did not finish." },
+              });
+            } else {
+              const msg = recoverMessage(parsed);
+              if (msg) update({ banner: { kind: "warning", text: msg } });
+            }
           } catch {
             // The recover output has no message to show.
           }
         } else {
           update({ banner: { kind: "error", text: r.output } });
         }
+        if (failed) lastRecoverAttempt = nowSec();
         const sr = await get().run(["status"]);
         if (sr.ok) {
           try {
@@ -277,14 +291,14 @@ export function createAppStore(deps: AppStoreDeps): StateCreator<AppStore, [], [
       pendingSwitch: null,
       syncPreview: null,
       launchAtLogin: false,
-      keepRunning: prefs.getKeepRunning(),
+      keepRunning: initialKeepRunning,
       shortcuts: initialShortcuts,
       usageWarningOn: prefs.getUsageWarning(),
       successfulSwitches: initialSwitches,
       showStarRequest: shouldAskForStar(initialSwitches, prefs.getStarRequestAnswered()),
       whatsNewVersion: initialWhatsNew,
       welcomeDone: prefs.getWelcomeDone(),
-      platform: deps.platform ?? "macos",
+      platform: initialPlatform,
       appVersion: initialAppVersion,
 
       ...initialDerived,
@@ -345,7 +359,13 @@ export function createAppStore(deps: AppStoreDeps): StateCreator<AppStore, [], [
           return;
         }
         update({ status: st });
-        if (st.pendingRecovery && !recovering) await recoverNow();
+        if (
+          st.pendingRecovery &&
+          !recovering &&
+          !(lastRecoverAttempt != null && nowSec() - lastRecoverAttempt < 60)
+        ) {
+          await recoverNow();
+        }
         notifier.update(get().status ?? st);
       },
 
@@ -372,6 +392,10 @@ export function createAppStore(deps: AppStoreDeps): StateCreator<AppStore, [], [
             result = await engine.liveUsageFetch();
           } catch (e) {
             update({ liveUsageProblem: message(e) });
+            return;
+          }
+          if (Object.keys(result).length === 0 && get().status?.accounts.some((a) => a.savedLogin)) {
+            update({ liveUsageProblem: "Live usage could not be read. Try again later." });
             return;
           }
           update({ liveUsageProblem: null });
@@ -510,6 +534,11 @@ export function createAppStore(deps: AppStoreDeps): StateCreator<AppStore, [], [
           if (!next) {
             notifier.say("No other account", "Save the login of another account first. Then the shortcut can switch to it.");
             return;
+          }
+          try {
+            await showWindow();
+          } catch {
+            // The dialog can still render when the window is already visible.
           }
           get().requestSwitch(next);
         } finally {
@@ -784,10 +813,15 @@ const defaultAutostart = {
   },
 };
 
-async function defaultShowWindow(): Promise<void> {
+async function showCurrentWindow(): Promise<void> {
+  if (!isTauri()) return;
   const w = getCurrentWindow();
   await w.show();
   await w.setFocus();
+}
+
+async function defaultShowWindow(): Promise<void> {
+  await showCurrentWindow();
 }
 
 async function defaultCloseWindow(): Promise<void> {
@@ -855,7 +889,12 @@ export function initStore(): void {
     }
     try {
       const platform = await defaultEngine.platform();
-      if (platform) store.setState({ platform });
+      if (platform) {
+        store.setState({ platform });
+        if (defaultPrefs.getKeepRunning() === undefined) {
+          store.setState({ keepRunning: platform !== "linux" });
+        }
+      }
     } catch {
       // leave the default platform
     }

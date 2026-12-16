@@ -16,7 +16,7 @@ describe("prefs", () => {
   it("has the documented defaults", () => {
     const prefs = createPrefs(memoryStorage());
     expect(prefs.getUsageWarning()).toBe(true);
-    expect(prefs.getKeepRunning()).toBe(true);
+    expect(prefs.getKeepRunning()).toBeUndefined();
     expect(prefs.getShortcuts()).toEqual({ openPanel: true, nextAccount: true });
     expect(prefs.getSuccessfulSwitches()).toBe(0);
     expect(prefs.getStarRequestAnswered()).toBe(false);
@@ -59,6 +59,16 @@ describe("prefs", () => {
     expect(again.getShortcuts()).toEqual({ openPanel: true, nextAccount: false });
     expect(again.getKeepRunning()).toBe(false);
     expect(again.getNotifiedPausedSessions()).toEqual(["p1", "p2"]);
+  });
+
+  it("keepRunning is undefined without a stored pref and boolean once stored", () => {
+    const storage = memoryStorage();
+    const prefs = createPrefs(storage);
+    expect(prefs.getKeepRunning()).toBeUndefined();
+    prefs.setKeepRunning(true);
+    expect(createPrefs(storage).getKeepRunning()).toBe(true);
+    prefs.setKeepRunning(false);
+    expect(createPrefs(storage).getKeepRunning()).toBe(false);
   });
 
   it("round-trips through a real localStorage-like store", () => {
