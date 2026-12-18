@@ -30,8 +30,6 @@ enum Theme {
     static let barsSpacing: CGFloat = 3
     static let actionsBottomPadding: CGFloat = 6
     static let footerVPadding: CGFloat = 7
-    /// 3pt accent bar that marks the active account (knob 4).
-    static let accentBarWidth: CGFloat = 3
 
     // MARK: Layer 2 · semantic — light/dark aware
 
@@ -140,8 +138,6 @@ enum Theme {
     static var reduceMotion: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
     /// Bar fills ease out in 0.2 s; off under reduced motion.
     static var barAnimation: Animation? { reduceMotion ? nil : .easeOut(duration: 0.2) }
-    /// Active-bar fade: 0.15 s; off under reduced motion.
-    static var appearTransition: AnyTransition { reduceMotion ? .identity : .opacity }
     /// Hover fades in/out in 0.12 s (≤ 0.15 s); off under reduced motion.
     static var hoverAnimation: Animation? { reduceMotion ? nil : .easeInOut(duration: 0.12) }
 }

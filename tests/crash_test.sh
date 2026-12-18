@@ -34,7 +34,8 @@ for entry in "${STEPS[@]}"; do
   step="${entry%%:*}"; want="${entry##*:}"
   T="$(mktemp -d)"
   export CLAUDE_APP_DIR="$T/app" CLAUDE_SWITCH_HOME="$T/home" CLAUDE_SWITCH_BACKUPS="$T/backups" \
-         CLAUDE_SWITCH_TEST=1 CLAUDE_INFO_PLIST="$T/Info.plist" HOME="$T/userhome"
+         CLAUDE_SWITCH_TEST=1 CLAUDE_INFO_PLIST="$T/Info.plist" HOME="$T/userhome" \
+         CLAUDE_SWITCH_SECURITY="$ROOT/tests/Fixtures/fake-security" FAKE_KEYCHAIN="$T/keychain.json"
   A="$T/app"; mkdir -p "$A/claude-code-sessions/AAAA/org1" "$A/claude-code-sessions/BBBB/org2" "$HOME"
   /usr/bin/python3 -c "import plistlib;plistlib.dump({'CFBundleShortVersionString':'4.23118.0'},open('$T/Info.plist','wb'))"
   for i in 1 2 3; do echo "{\"sessionId\":\"local_a$i\"}" > "$A/claude-code-sessions/AAAA/org1/local_a$i.json"; done
@@ -70,7 +71,8 @@ for entry in "${RSTEPS[@]}"; do
   IFS=: read -r step want copy <<< "$entry"
   T="$(mktemp -d)"
   export CLAUDE_APP_DIR="$T/app" CLAUDE_SWITCH_HOME="$T/home" CLAUDE_SWITCH_BACKUPS="$T/backups" \
-         CLAUDE_SWITCH_TEST=1 CLAUDE_INFO_PLIST="$T/Info.plist" HOME="$T/userhome"
+         CLAUDE_SWITCH_TEST=1 CLAUDE_INFO_PLIST="$T/Info.plist" HOME="$T/userhome" \
+         CLAUDE_SWITCH_SECURITY="$ROOT/tests/Fixtures/fake-security" FAKE_KEYCHAIN="$T/keychain.json"
   A="$T/app"; C="$A/claude-code-sessions/CCCC"
   mkdir -p "$A/claude-code-sessions/AAAA/org1" "$C/org3" "$HOME"
   /usr/bin/python3 -c "import plistlib;plistlib.dump({'CFBundleShortVersionString':'4.23118.0'},open('$T/Info.plist','wb'))"

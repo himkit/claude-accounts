@@ -218,28 +218,72 @@ final class Store: ObservableObject {
 
     // MARK: actions
 
-    func switchTo(_ a: Account) {
+    /// Switch to `a`. `target`: what to switch (the Switch menu); nil = the main button, which follows the
+    /// "Switch the claude CLI too" setting.
+    func switchTo(_ a: Account, target: SwitchTarget? = nil) {
+        if target == .cli { cliSwitch(a); return }
+        let withCli: Bool? = target.map { $0 == .both }
+        let cliToo = withCli ?? ((status?.settings.cliOnSwitchOn ?? false) && a.cliSaved && !a.cliCurrent)
         Task {
-            guard await Dialog.confirm("Switch to \(a.title)?",
-                "Claude quits, loads the saved login of this account, and opens again. Your current login is saved first, so you can switch back at any time.\n\nRunning tasks in Claude stop. Finish them first.",
+            guard await Dialog.confirm(cliToo ? "Switch the desktop app and the CLI to \(a.title)?" : "Switch the desktop app to \(a.title)?",
+                "The desktop app quits, loads the saved desktop login of this account, and opens again. Your current desktop login is saved first, so you can switch back at any time.\n\nRunning tasks in the desktop app stop. Finish them first."
+                    + (cliToo ? "\n\nThe CLI switches too. Quit claude in your terminals first." : ""),
                 ok: "Switch") else { return }
-            guard let r = await perform("Switching to \(a.title)… If Claude asks to confirm the quit, click Quit.", ["switch", a.id]) else { return }
+            let cliArg = withCli.map { [$0 ? "--cli" : "--no-cli"] } ?? []
+            guard let r = await perform("Switching the desktop app to \(a.title)… If Claude asks to confirm the quit, click Quit.", ["switch", a.id] + cliArg) else { return }
             let shared = r["shared"] as? Int ?? 0
-            let warning = r["warning"] as? String
-            busy = "Checking the login…"
+            let cli = r["cli"] as? String
+            let warnings = [r["warning"] as? String,
+                            cli == "kept" ? "The CLI did not switch: " + (r["cliMessage"] as? String ?? "") : nil].compactMap { $0 }
+            busy = "Checking the desktop login…"
             let v = await run(["verify", a.id])
             busy = nil
             await refresh()
             let obj = v.json
             if obj["ok"] as? Bool == true {
                 recordSuccessfulSwitch()
-                let text = "Signed in as \(a.title)." + (shared > 0 ? " \(shared) sessions shared." : "")
-                banner = warning.map { .warning(text + " " + $0) } ?? .success(text)
-                notifier.say("Switched account", text)
+                let text = "The desktop app uses \(a.title)." + (cli == "switched" ? " The CLI uses it too." : "")
+                    + (shared > 0 ? " \(shared) sessions shared." : "")
+                banner = warnings.isEmpty ? .success(text) : .warning(([text] + warnings).joined(separator: " "))
+                notifier.say("Desktop app switched", text)
             } else {
                 banner = .error(obj["message"] as? String ?? v.output)
-                notifier.say("Login expired", "\(a.title): sign in again in Claude. The app saves the new login.")
+                notifier.say("Desktop login expired", "\(a.title): sign in again in the desktop app. The app saves the new desktop login.")
             }
+        }
+    }
+
+    /// Make the claude CLI in the terminals use the saved CLI login of `a`. The desktop app does not change.
+    func cliSwitch(_ a: Account) {
+        Task {
+            guard await Dialog.confirm("Switch the CLI to \(a.title)?",
+                "New claude sessions in your terminals use this account. The desktop app does not change.\n\nQuit every claude session first: an open session can write its old login back. The app refuses while claude runs.",
+                ok: "Switch CLI") else { return }
+            if await perform("Switching the CLI…", ["cli", "switch", a.id]) != nil {
+                banner = .success("The CLI now uses \(a.title). Start claude again in your terminals.")
+            }
+        }
+    }
+
+    /// Add a CLI login: save the one in use, then sign the CLI out on this Mac only. The user signs in
+    /// with /login, and the 5-minute timer saves that login.
+    func cliAdd() {
+        Task {
+            guard await Dialog.confirm("Add a CLI login?",
+                "The app saves the CLI login you use now, then signs the CLI out on this Mac only.\n\nThen run claude in a terminal and sign in with the other account (/login). The app saves that login within 5 minutes.\n\nDo not use /logout in claude: it ends the login on the server, and its saved copy stops working too.",
+                ok: "Continue") else { return }
+            if let r = await perform("Saving the CLI login…", ["cli", "add"]) {
+                banner = .info(r["message"] as? String ?? "Run claude and sign in with the other account.")
+            }
+        }
+    }
+
+    func cliForget(_ a: Account) {
+        Task {
+            guard await Dialog.confirm("Forget the CLI login of \(a.title)?",
+                "The saved CLI login of this account is deleted from the Keychain. Its desktop login and sessions stay.",
+                ok: "Forget") else { return }
+            await perform("Saving…", ["cli", "forget", a.id])
         }
     }
 
@@ -253,7 +297,7 @@ final class Store: ObservableObject {
             await refresh()
             guard busy == nil else { return }
             guard let next = status?.nextAccount(showHidden: showHidden) else {
-                notifier.say("No other account", "Save the login of another account first. Then the shortcut can switch to it.")
+                notifier.say("No other account", "Save the desktop login of another account first. Then the shortcut can switch the desktop app to it.")
                 return
             }
             switchTo(next)
@@ -337,13 +381,23 @@ final class Store: ObservableObject {
         objectWillChange.send()
     }
 
+    /// "Add login…": ask which login to add, then the desktop or the CLI flow.
+    func addLogin() {
+        Task {
+            let pick = await Dialog.choose("Add a login",
+                "Which login do you want to add? Each account needs one sign-in in the desktop app and, if you use it, one in the CLI.",
+                ["Desktop app login", "CLI login"], ok: "Continue")
+            if pick == 0 { addAccount() } else if pick == 1 { cliAdd() }
+        }
+    }
+
     func addAccount() {
         Task {
-            guard await Dialog.confirm("Add another account?",
-                "Claude quits, saves your current login, and opens signed out. Sign in with the other account. The app saves that login too, so you can switch with one click.",
+            guard await Dialog.confirm("Add a desktop login?",
+                "The desktop app quits, saves your current desktop login, and opens signed out. Sign in with the other account. The app saves that desktop login too, so you can switch with one click.",
                 ok: "Continue") else { return }
-            if await perform("Saving your login…", ["add"]) != nil {
-                banner = .info("Sign in to the new account in Claude. The app saves the login within 5 minutes, or when you switch.")
+            if await perform("Saving your desktop login…", ["add"]) != nil {
+                banner = .info("Sign in to the new account in the desktop app. The app saves the desktop login within 5 minutes, or when you switch.")
             }
         }
     }
@@ -351,8 +405,8 @@ final class Store: ObservableObject {
     /// "Sign in to save": the `add` flow, then wait until Claude is signed in to the picked account.
     func signInToSave(_ a: Account) {
         Task {
-            guard await Dialog.confirm("Sign in to \(a.title)?",
-                "Claude quits and opens signed out. Your login is saved first.\n\nThen sign in to \(a.title) in Claude. The app saves that login and tells you.\n\nRunning tasks in Claude stop.",
+            guard await Dialog.confirm("Sign in to \(a.title) in the desktop app?",
+                "The desktop app quits and opens signed out. Your desktop login is saved first.\n\nThen sign in to \(a.title) in the desktop app. The app saves that desktop login and tells you.\n\nRunning tasks in the desktop app stop.",
                 ok: "Continue") else { return }
             guard await perform("Saving your login…", ["add"]) != nil else { return }
             banner = .info("Now sign in to \(a.title) in Claude. The app waits for the sign-in.")
@@ -369,12 +423,12 @@ final class Store: ObservableObject {
             if let b = Status.signInResult(r.json, title: a.title) {
                 banner = b
                 await refresh()
-                if case .success(let t) = b { notifier.say("Login saved", t) }
+                if case .success(let t) = b { notifier.say("Desktop login saved", t) }
                 else if case .warning(let t) = b { notifier.say("Other account", t) }
                 return
             }
         }
-        banner = .info("No sign-in to \(a.title) in 15 minutes. Click Sign in to save to try again.")
+        banner = .info("No sign-in to \(a.title) in 15 minutes. Click Sign in on desktop to try again.")
     }
 
     func syncNow() {
@@ -441,8 +495,8 @@ final class Store: ObservableObject {
 
     func forget(_ a: Account) {
         Task {
-            guard await Dialog.confirm("Forget the saved login of \(a.title)?",
-                "Its sessions stay. To switch to this account again, you must sign in once more.", ok: "Forget") else { return }
+            guard await Dialog.confirm("Forget the desktop login of \(a.title)?",
+                "Its sessions and its CLI login stay. To switch the desktop app to this account again, you must sign in once more.", ok: "Forget") else { return }
             await perform("Saving…", ["forget", a.id])
         }
     }

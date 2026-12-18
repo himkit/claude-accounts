@@ -66,7 +66,7 @@ func main() async {
             .replacingOccurrences(of: "\"layoutProblems\": []", with: "\"layoutProblems\": [\"no Cookies\"]").utf8))
     if case .error(let t)? = broken.guardBanner { check("error banner for an unknown layout", t.contains("no Cookies")) }
     else { check("error banner for an unknown layout", false) }
-    check("recover message: rolled back", Status.recoverMessage(["recovered": true, "action": "rolled back", "step": "saved"])?.contains("previous login is back") == true)
+    check("recover message: rolled back", Status.recoverMessage(["recovered": true, "action": "rolled back", "step": "saved"])?.contains("previous desktop login is back") == true)
     check("recover message: finished", Status.recoverMessage(["recovered": true, "action": "finished", "step": "loaded"])?.contains("now finished") == true)
     check("recover message: nothing", Status.recoverMessage(["recovered": false]) == nil)
     check("recover message: removal finished", Status.recoverMessage(["recovered": true, "op": "remove", "action": "finished", "step": "moved"]) == "A removal of an account stopped in the middle. It is now finished. Its sessions are in the backups.")
@@ -78,12 +78,12 @@ func main() async {
     check("current account cannot be removed", !s.canRemove(s.currentAccount!))
     check("remove refusal: none for another account", Status.removeRefusal(s, other) == nil)
     check("remove refusal: current account", Status.removeRefusal(s, s.currentAccount!)
-          == "You cannot remove the current account. Switch to another account first.")
+          == "The desktop app uses this account. Switch the desktop app to another account first.")
     check("remove refusal: no status yet is not called the current account",
           Status.removeRefusal(nil, other) == "The app has not read the accounts yet. Try again in a moment.")
     let confirm = s.removeConfirmation(other)
     check("confirm title names the account", confirm.title == "Remove jomon@example.com (Team)?")
-    for word in ["saved login", "name", "settings", "sessions", "backups", "sign in"] {
+    for word in ["saved desktop login", "saved CLI login", "name", "settings", "sessions", "backups", "sign in"] {
         check("confirm text says what happens: \(word)", confirm.text.contains(word))
     }
 
@@ -231,7 +231,7 @@ func main() async {
     check("sign-in result: engine busy (the tick) keeps waiting",
           Status.signInResult(["ok": true, "saved": false, "waiting": true, "busy": true], title: "Test") == nil)
     check("sign-in result: saved", Status.signInResult(["ok": true, "saved": true, "match": true], title: "Test")
-          == .success("Login of Test is saved. You can now switch to it with one click."))
+          == .success("The desktop login of Test is saved. You can now switch the desktop app to it with one click."))
     if case .warning(let t)? = Status.signInResult(["ok": true, "saved": false, "match": false, "message": "Claude is signed in to another account."], title: "Test") {
         check("sign-in result: mismatch is a warning with the engine message", t.contains("another account"))
     } else { check("sign-in result: mismatch is a warning with the engine message", false) }
@@ -336,9 +336,9 @@ func main() async {
           state(s, B, cache) == .unavailable("No connection to claude.ai."))
     check("reasons for each error type", ["http-403", "http-401", "no-login", "decrypt", "not-json", "http-500"].map(LiveAccountUsage.reason) == [
         "claude.ai refused the request (HTTP 403).",
-        "The saved login has expired. Switch to this account to sign in again.",
-        "This account has no saved login.",
-        "The saved login could not be read.",
+        "The saved desktop login has expired. Switch the desktop app to this account to sign in again.",
+        "This account has no saved desktop login.",
+        "The saved desktop login could not be read.",
         "claude.ai sent an unexpected answer.",
         "claude.ai answered with an error (HTTP 500)."])
     check("an answer with no limit at all is unavailable",
@@ -421,6 +421,50 @@ func main() async {
           && Promotion.releaseURL(version: "1.3.0").absoluteString == "https://github.com/himkit/claude-accounts/releases/tag/v1.3.0")
 
     try? FileManager.default.removeItem(at: log)
+    print("claude CLI login")
+    check("older engine: no CLI fields", s.cliAccount == nil && !s.cliDiffers && s.currentAccount?.cli == nil
+          && s.settings.cliOnSwitchOn == false)
+    /// The fixture status with CLI data: A is the desktop account; `cliOn` is the cliOnSwitch setting.
+    func cliStatus(cliCurrent: String, aCli: (Bool, Bool), bCli: (Bool, Bool), cliOn: Bool) -> Status {
+        var d = try! JSONSerialization.jsonObject(with: Data(contentsOf: fixtures.appendingPathComponent("status.json"))) as! [String: Any]
+        d["cliCurrent"] = cliCurrent; d["cliRunning"] = false
+        var settings = d["settings"] as! [String: Any]; settings["cliOnSwitch"] = cliOn; d["settings"] = settings
+        d["accounts"] = (d["accounts"] as! [[String: Any]]).map { a in
+            var a = a
+            let c = (a["id"] as! String) == A ? aCli : (a["id"] as! String) == B ? bCli : (false, false)
+            a["cli"] = ["saved": c.0, "savedAt": 1_794_000_000, "current": c.1]
+            return a
+        }
+        return try! JSONDecoder().decode(Status.self, from: JSONSerialization.data(withJSONObject: d))
+    }
+    let same = cliStatus(cliCurrent: A, aCli: (true, true), bCli: (true, false), cliOn: false)
+    check("decodes the CLI login", same.account(A)?.cliCurrent == true && same.account(B)?.cliSaved == true)
+    check("CLI on the desktop account: no difference", same.cliAccount?.id == A && !same.cliDiffers)
+    let bOff = same.switchChoices(same.account(B)!)
+    check("setting off: Switch does the desktop app only", bOff.primary == .desktop && SwitchTarget.desktop.buttonDetail == "Desktop app")
+    check("...and the menu offers all three", bOff.enabled == [.both, .desktop, .cli])
+    let bOn = cliStatus(cliCurrent: A, aCli: (true, true), bCli: (true, false), cliOn: true)
+    check("setting on: Switch does both", bOn.switchChoices(bOn.account(B)!).primary == .both)
+    let noCli = cliStatus(cliCurrent: A, aCli: (true, true), bCli: (false, false), cliOn: true)
+    let bNoCli = noCli.switchChoices(noCli.account(B)!)
+    check("no CLI login: desktop only, even with the setting on", bNoCli.primary == .desktop && bNoCli.enabled == [.desktop])
+    let differs = cliStatus(cliCurrent: B, aCli: (true, false), bCli: (true, true), cliOn: false)
+    check("CLI on another account: the header shows it", differs.cliDiffers && differs.cliAccount?.id == B)
+    let aDiff = differs.switchChoices(differs.account(A)!)
+    check("desktop account with the CLI elsewhere: Use in CLI", aDiff.primary == .cli && aDiff.enabled == [.cli])
+    let bDiff = differs.switchChoices(differs.account(B)!)
+    check("CLI account: Switch the desktop app only", bDiff.primary == .desktop && bDiff.enabled == [.desktop])
+    let signedOut = cliStatus(cliCurrent: "", aCli: (true, false), bCli: (false, false), cliOn: false)
+    check("CLI signed out: no CLI account", signedOut.cliAccount == nil && !signedOut.cliDiffers)
+    check("in-use line", differs.account(A)?.inUseText == "Desktop app" && differs.account(B)?.inUseText == "CLI"
+          && same.account(A)?.inUseText == "Desktop app · CLI" && same.account(B)?.inUseText == nil)
+    check("the account the CLI uses cannot be removed", !differs.canRemove(differs.account(B)!)
+          && Status.removeRefusal(differs, differs.account(B)!) == "The CLI uses this account. Switch the CLI to another account first.")
+    check("logins help names both", differs.account(B)!.loginsHelp.contains("In use in the CLI")
+          && differs.account(B)!.loginsHelp.contains("Desktop login saved"))
+    check("CLI login text", same.account("cccc3333-0000-0000-0000-000000000000")?.cliLoginText == "No CLI login"
+          && differs.account(B)!.cliLoginText.hasPrefix("CLI login saved"))
+
     print("\n\(passed) passed, \(failed) failed")
     exit(failed == 0 ? 0 : 1)
 }

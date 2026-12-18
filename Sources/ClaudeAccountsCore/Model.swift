@@ -18,6 +18,32 @@ public struct Account: Identifiable, Decodable, Equatable, Sendable {
     public let details: AccountDetails?
     /// Newest usage-limit error of this account in the last 8 days; nil when none.
     public let limit: LimitHit?
+    /// The claude CLI login of this account; nil from an older engine.
+    public let cli: CliLogin?
+
+    public var cliSaved: Bool { cli?.saved ?? false }
+    /// The claude CLI in a terminal uses this account now.
+    public var cliCurrent: Bool { cli?.current ?? false }
+    public var cliLoginText: String {
+        guard let c = cli, c.saved else { return "No CLI login" }
+        return "CLI login saved " + Self.relative(c.savedAt)
+    }
+
+    /// Where this account is in use now, for the panel's "in use" line: nil when nowhere.
+    public var inUseText: String? {
+        switch (current, cliCurrent) {
+        case (true, true): "Desktop app · CLI"
+        case (true, false): "Desktop app"
+        case (false, true): "CLI"
+        default: nil
+        }
+    }
+
+    /// Both logins in one tooltip, for the Logins column in Settings.
+    public var loginsHelp: String {
+        (current ? "In use in the desktop app. " : "") + loginText + ". "
+            + (cliCurrent ? "In use in the CLI. " : "") + cliLoginText + "."
+    }
 
     public var title: String { name.isEmpty ? "Account \(id.prefix(8))" : name }
 
@@ -87,8 +113,8 @@ public struct Account: Identifiable, Decodable, Equatable, Sendable {
     public var lastUsedLine: String { lastUsed > 0 ? "Used " + Self.relative(lastUsed) : "Never used" }
 
     public var loginText: String {
-        guard savedLogin else { return "No saved login" }
-        return "Login saved " + Self.relative(savedAt) + (savedMode == "auto" ? " (auto)" : "")
+        guard savedLogin else { return "No desktop login" }
+        return "Desktop login saved " + Self.relative(savedAt) + (savedMode == "auto" ? " (auto)" : "")
     }
 
     /// A time a little ahead of the clock (a file written this second) counts as 1 second ago, so the text
@@ -96,6 +122,13 @@ public struct Account: Identifiable, Decodable, Equatable, Sendable {
     public static func relative(_ t: Double, now: Date = Date()) -> String {
         RelativeDateTimeFormatter().localizedString(for: Date(timeIntervalSince1970: min(t, now.timeIntervalSince1970 - 1)), relativeTo: now)
     }
+}
+
+/// The saved login of the claude CLI for one account. The tokens stay in the Keychain; this is only the state.
+public struct CliLogin: Decodable, Equatable, Sendable {
+    public let saved: Bool
+    public let savedAt: Double
+    public let current: Bool
 }
 
 /// What the Claude Code sign-in data says about an account. Each field may be nil.
@@ -149,6 +182,9 @@ public struct EngineSettings: Decodable, Equatable, Sendable {
     /// Show live usage from claude.ai (docs/usage-live.md). Nil from an older engine.
     public var liveUsage: Bool?
     public var liveUsageOn: Bool { liveUsage ?? false }
+    /// A switch of the desktop app switches the claude CLI too. Nil from an older engine.
+    public var cliOnSwitch: Bool?
+    public var cliOnSwitchOn: Bool { cliOnSwitch ?? false }
 }
 
 /// Output of `claude-switch usage-cookies`: for each account with a login, the org and the cookie
@@ -184,10 +220,10 @@ public struct LiveAccountUsage: Equatable, Sendable, Decodable {
     public static func reason(_ error: String) -> String {
         switch error {
         case "network": "No connection to claude.ai."
-        case "no-login": "This account has no saved login."
-        case "decrypt": "The saved login could not be read."
+        case "no-login": "This account has no saved desktop login."
+        case "decrypt": "The saved desktop login could not be read."
         case "not-json": "claude.ai sent an unexpected answer."
-        case "http-401": "The saved login has expired. Switch to this account to sign in again."
+        case "http-401": "The saved desktop login has expired. Switch the desktop app to this account to sign in again."
         case "http-403": "claude.ai refused the request (HTTP 403)."
         default:
             error.hasPrefix("http-") ? "claude.ai answered with an error (HTTP \(error.dropFirst(5)))." : "Live usage failed (\(error))."
@@ -361,6 +397,10 @@ public struct Status: Decodable, Equatable, Sendable {
     public let settings: EngineSettings
     public let accounts: [Account]
     public let paused: [PausedSession]
+    /// The account the claude CLI uses now ("" when signed out); nil from an older engine.
+    public let cliCurrent: String?
+    /// claude runs in a terminal now: a CLI switch waits until it quits.
+    public let cliRunning: Bool?
 }
 
 public enum Banner: Equatable, Sendable {

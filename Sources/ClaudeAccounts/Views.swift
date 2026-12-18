@@ -43,8 +43,6 @@ struct SectionTitle: View {
 
 struct HoverRow<Content: View>: View {
     var highlight = true
-    /// Marks the active account: a 3pt accent bar on the leading edge (A′ knob 4), no full tint.
-    var selected = false
     @ViewBuilder let content: Content
     @State private var hover = false
     var body: some View {
@@ -52,14 +50,6 @@ struct HoverRow<Content: View>: View {
             .padding(.horizontal, Theme.rowHPadding).padding(.vertical, Theme.rowVPadding)
             .background(RoundedRectangle(cornerRadius: Theme.cornerRadius).fill(
                 hover && highlight ? Color.primary.opacity(0.06) : .clear))
-            .overlay(alignment: .leading) {
-                if selected {
-                    RoundedRectangle(cornerRadius: 1.5).fill(Color.accentColor)
-                        .frame(width: Theme.accentBarWidth)
-                        .padding(.vertical, 4)
-                        .transition(Theme.appearTransition)
-                }
-            }
             .contentShape(Rectangle())
             .onHover { hover = $0 }
     }
@@ -71,9 +61,10 @@ struct AccountRow: View {
     var focus: FocusState<String?>.Binding
 
     static func switchID(_ account: Account) -> String { "switch-\(account.id)" }
+    static let trailingWidth: CGFloat = 80
 
     var body: some View {
-        HoverRow(highlight: !account.current, selected: account.current) {
+        HoverRow(highlight: !account.current) {
             HStack(alignment: .top, spacing: 12) {
                 Avatar(account: account)
                 VStack(alignment: .leading, spacing: 4) {
@@ -103,16 +94,29 @@ struct AccountRow: View {
                     trailing
                     Spacer(minLength: 0)
                 }
+                // At least one width for every row; the buttons share a right edge down the panel.
+                .frame(minWidth: Self.trailingWidth, alignment: .trailing).fixedSize(horizontal: true, vertical: false)
             }
         }
         .contextMenu { AccountMenu(account: account) }
+        // The in-use marks after the name are visual only; say them here.
+        .accessibilityElement(children: .contain)
+        .accessibilityValue(account.inUseText.map { "In use: \($0)" } ?? "")
     }
 
-    /// Display name, then small marks: pinned, the plan chip, MINE. No key glyph:
+    /// Display name, then small marks: where it is in use (the same icons as the Switch button), pinned,
+    /// the plan chip, MINE. No key glyph:
     /// Switch proves a saved login, "Sign in to save" proves there is none (A′ knob 3).
     var titleLine: some View {
         HStack(spacing: 6) {
             Text(account.panelTitle).font(.system(size: 13, weight: .semibold)).lineLimit(1).truncationMode(.middle)
+            if account.current {
+                DesktopAppMark(size: 11).help("The desktop app uses this account").accessibilityHidden(true)
+            }
+            if account.cliCurrent {
+                CliMark(size: 11).foregroundStyle(.secondary)
+                    .help("The CLI in your terminals uses this account").accessibilityHidden(true)
+            }
             if store.isPinned(account) {
                 Image(systemName: "pin.fill").font(.system(size: 9)).foregroundStyle(.secondary)
                     .help("Pinned to the top").accessibilityLabel("Pinned to the top")
@@ -135,30 +139,116 @@ struct AccountRow: View {
     }
 
     @ViewBuilder var trailing: some View {
-        if account.current {
-            Label("Active", systemImage: "checkmark.circle.fill")
-                .font(.system(size: 11, weight: .semibold)).foregroundStyle(.green)
-                .accessibilityLabel("Active account")
-        } else if account.savedLogin {
-            // One primary action (A′ knob 2): filled only on the emphasized row, tonal elsewhere.
-            if store.emphasizedSwitchID == account.id {
-                Button("Switch") { store.switchTo(account) }
-                    .buttonStyle(.borderedProminent).controlSize(.small).disabled(store.busy != nil)
-                    .focused(focus, equals: Self.switchID(account))
-            } else {
-                Button { store.switchTo(account) } label: {
-                    Text("Switch").font(.system(size: 11, weight: .semibold))
-                        .padding(.horizontal, 10).padding(.vertical, 4)
-                }
-                    .buttonStyle(Theme.TonalButtonStyle(hoverID: "switch", capsule: false)).disabled(store.busy != nil)
-                    .foregroundStyle(Theme.tonalText)
-                    .focused(focus, equals: Self.switchID(account))
-            }
+        let choices = store.status?.switchChoices(account)
+        // The desktop app's account shows no label here: the icon after its name marks it.
+        if let choices, let primary = choices.primary, !account.current || primary == .cli {
+            SwitchSplitButton(account: account, choices: choices, primary: primary,
+                              filled: store.emphasizedSwitchID == account.id && primary != .cli, focus: focus)
         } else if account.needsSignInToSave {
-            Button("Sign in to save") { store.signInToSave(account) }
+            Button { store.signInToSave(account) } label: {
+                Text("Sign in on desktop").lineLimit(2).multilineTextAlignment(.center)
+            }
                 .buttonStyle(Theme.QuietActionButtonStyle(hoverID: "sign-in")).disabled(store.busy != nil)
-                .help("Sign in to this account in Claude one time. The app saves the login. After that, one click switches to it.")
+                .help("Sign in to this account in the desktop app one time. The app saves the desktop login. After that, one click switches the desktop app to it.")
         }
+    }
+}
+
+/// The Claude desktop app's own icon, read from the installed app at run time (no logo ships
+/// with this app). The macwindow symbol when Claude.app is not in /Applications.
+struct DesktopAppMark: View {
+    var size: CGFloat = 12
+    static let icon: NSImage? = {
+        let path = "/Applications/Claude.app"
+        return FileManager.default.fileExists(atPath: path) ? NSWorkspace.shared.icon(forFile: path) : nil
+    }()
+
+    var body: some View {
+        if let icon = Self.icon {
+            Image(nsImage: icon).resizable().interpolation(.high).frame(width: size + 2, height: size + 2)
+        } else {
+            Image(systemName: "macwindow").font(.system(size: size - 1))
+        }
+    }
+}
+
+/// The CLI in a terminal.
+struct CliMark: View {
+    var size: CGFloat = 12
+    var body: some View { Image(systemName: "apple.terminal").font(.system(size: size - 1)) }
+}
+
+/// What a Switch click changes: the desktop app, the CLI, or both.
+struct SwitchTargetMarks: View {
+    let target: SwitchTarget
+    var body: some View {
+        HStack(spacing: 2) {
+            if target != .cli { DesktopAppMark(size: 11) }
+            if target != .desktop { CliMark(size: 11) }
+        }
+    }
+}
+
+/// One line, two parts: [marks Switch | ▾]. The main part does `primary` (from the "Switch the CLI with
+/// the desktop app" setting); the menu picks the desktop app, the CLI, or both.
+/// Filled only on the emphasized row, tonal elsewhere (A′ knob 2).
+struct SwitchSplitButton: View {
+    @EnvironmentObject var store: Store
+    let account: Account
+    let choices: SwitchChoices
+    let primary: SwitchTarget
+    let filled: Bool
+    var focus: FocusState<String?>.Binding
+    @State private var hoverMain = false
+    @State private var hoverMenu = false
+
+    var body: some View {
+        let busy = store.busy != nil
+        let text: Color = filled ? .white : Theme.tonalText
+        let edge = filled ? Color.white.opacity(0.35) : Theme.tonalBorder
+        HStack(spacing: 0) {
+            Button { store.switchTo(account, target: primary) } label: {
+                HStack(spacing: 4) {
+                    SwitchTargetMarks(target: primary)
+                    Text("Switch").font(.system(size: 11, weight: .semibold))
+                }
+                .padding(.leading, 7).padding(.trailing, 6).padding(.vertical, 3)
+                .background(hoverMain && !busy ? Color.primary.opacity(filled ? 0.12 : 0.07) : .clear)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .onHover { hoverMain = $0 }
+            .focused(focus, equals: AccountRow.switchID(account))
+            .help(primary.help)
+            Rectangle().fill(edge).frame(width: 1)
+            Menu {
+                ForEach(SwitchTarget.allCases, id: \.self) { t in
+                    Button(t.menuTitle) { store.switchTo(account, target: t) }.disabled(!choices.enabled.contains(t))
+                }
+                Divider()
+                Button("Add CLI login…") { store.cliAdd() }
+            } label: {
+                Image(systemName: "chevron.down").font(.system(size: 8, weight: .bold))
+                    .padding(.horizontal, 5).frame(maxHeight: .infinity)
+                    .background(hoverMenu && !busy ? Color.primary.opacity(filled ? 0.12 : 0.07) : .clear)
+                    .contentShape(Rectangle())
+            }
+            .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
+            .onHover { hoverMenu = $0 }
+            .help("Switch the desktop app, the CLI, or both")
+            .accessibilityLabel("More ways to switch")
+        }
+        .foregroundStyle(text)
+        .fixedSize()
+        .background(RoundedRectangle(cornerRadius: Theme.actionRadius).fill(filled ? Color.accentColor : Theme.tonalFill))
+        .clipShape(RoundedRectangle(cornerRadius: Theme.actionRadius))
+        .overlay(RoundedRectangle(cornerRadius: Theme.actionRadius).stroke(filled ? .clear : edge, lineWidth: 1))
+        .opacity(busy ? 0.45 : 1)
+        .disabled(busy)
+        .animation(Theme.hoverAnimation, value: hoverMain)
+        .animation(Theme.hoverAnimation, value: hoverMenu)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Switch: \(primary.buttonDetail)")
     }
 }
 
@@ -183,7 +273,7 @@ struct LiveUsageToggle: View {
         .disabled(store.busy != nil)
         .accessibilityLabel("Live usage from claude.ai")
         .help(on ? "Live usage from claude.ai is on. Click to turn it off."
-                 : "Show the 5-hour and weekly usage of each account, live from claude.ai. The app sends one request to claude.ai for each account, with that account's own saved login. macOS asks one time for the \"Claude Safe Storage\" key.")
+                 : "Show the 5-hour and weekly usage of each account, live from claude.ai. The app sends one request to claude.ai for each account, with that account's own saved desktop login. macOS asks one time for the \"Claude Safe Storage\" key.")
     }
 }
 
@@ -203,10 +293,12 @@ struct LiveUsageView: View {
                 ForEach(bars, id: \.label) { UsageBarView(bar: $0) }
                 // Reset times only for high and critical bars, where they matter; on one line, so
                 // every bar keeps its full width and the percents line up down the panel.
-                let resets = bars.filter(\.showsReset).map { "\($0.label) \($0.resetText ?? "")" }
+                // Times only, in bar order ("Resets 2:06 PM · Sun 12:36 PM"), so the line stays on one
+                // line; the help text below names each limit.
+                let resets = bars.filter(\.showsReset).compactMap(\.resetText)
                 if !resets.isEmpty {
                     Label("Resets " + resets.joined(separator: " · "), systemImage: "clock")
-                        .font(.system(size: 10.5)).foregroundStyle(.orange).lineLimit(2).truncationMode(.tail)
+                        .font(.system(size: 10.5)).foregroundStyle(.orange).lineLimit(1).truncationMode(.tail)
                 }
                 if let lastRead {
                     Label(lastRead, systemImage: "exclamationmark.circle")
@@ -279,13 +371,22 @@ struct AccountMenu: View {
         Button("Rename…") { store.rename(account) }
         Button(account.owned ? "Not mine" : "Mark as mine") { store.setOwned(account, !account.owned) }
         Button(store.isPinned(account) ? "Unpin" : "Pin to top") { store.setPinned(account, !store.isPinned(account)) }
-        if account.savedLogin { Button("Forget saved login…") { store.forget(account) } }
-        if account.needsSignInToSave { Button("Sign in to save…") { store.signInToSave(account) } }
+        if account.savedLogin { Button("Forget desktop login…") { store.forget(account) } }
+        if account.needsSignInToSave { Button("Sign in on desktop…") { store.signInToSave(account) } }
+        Divider()
+        Button("Switch CLI to this account") { store.cliSwitch(account) }
+            .disabled(!account.cliSaved || account.cliCurrent)
+            .help(account.cliCurrent ? "The CLI uses this account now."
+                  : account.cliSaved ? "" : "No CLI login is saved for this account. Use Add CLI login first.")
+        Button("Add CLI login…") { store.cliAdd() }
+        if account.cliSaved { Button("Forget CLI login…") { store.cliForget(account) } }
+        Divider()
         Button(account.hidden ? "Show in list" : "Hide from list") { store.setHidden(account, !account.hidden) }
             .disabled(account.current).help(account.current ? "The current account always shows." : "")
         Button("Remove account…") { store.remove(account) }
-            .disabled(account.current)
-            .help(account.current ? "You cannot remove the current account. Switch to another account first." : "")
+            .disabled(account.current || account.cliCurrent)
+            .help(account.current ? "The desktop app uses this account. Switch the desktop app to another account first."
+                  : account.cliCurrent ? "The CLI uses this account. Switch the CLI to another account first." : "")
         Divider()
         Button("Copy account ID") {
             NSPasteboard.general.clearContents(); NSPasteboard.general.setString(account.id, forType: .string)
@@ -413,8 +514,9 @@ struct MenuView: View {
         guard let id = keyFocus else { return }
         if id == "paused-open" {
             if let s = store.status?.paused.first { store.open(s) }
-        } else if let a = store.visibleAccounts.first(where: { AccountRow.switchID($0) == id }) {
-            store.switchTo(a)
+        } else if let a = store.visibleAccounts.first(where: { AccountRow.switchID($0) == id }),
+                  let primary = store.status?.switchChoices(a).primary {
+            store.switchTo(a, target: primary)  // what the focused button says
         }
     }
 
@@ -459,7 +561,7 @@ struct MenuView: View {
                         SectionTitle(text: "Stopped on usage limit")
                         VStack(spacing: 1) { ForEach(paused) { PausedRow(session: $0, focus: $keyFocus) } }.padding(.horizontal, Theme.rowHPadding)
                         if store.status?.canSwitchElsewhere == true {
-                            Text("Switch accounts to keep going, then type “continue”.")
+                            Text("Switch the desktop app to another account to keep going, then type “continue”.")
                                 .font(.system(size: 10)).foregroundStyle(.secondary).padding(.horizontal, 16).padding(.top, 2)
                         }
                     }
@@ -505,7 +607,10 @@ struct MenuView: View {
             else { Image(systemName: "person.crop.circle.badge.questionmark").font(.system(size: 24)).foregroundStyle(.secondary) }
             VStack(alignment: .leading, spacing: 1) {
                 Text(store.current?.title ?? "Not signed in").font(.system(size: 13, weight: .semibold)).lineLimit(1)
-                Text(store.busy ?? headerSubtitle).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
+                Group {
+                    if let busy = store.busy { Text(busy) } else { headerSubtitle }
+                }
+                .font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
             }
             Spacer()
             if store.busy != nil { ProgressView().controlSize(.small) }
@@ -517,15 +622,32 @@ struct MenuView: View {
         .padding(.horizontal, Theme.contentPadding).padding(.vertical, Theme.headerVPadding)
     }
 
-    var headerSubtitle: String {
-        guard let s = store.status else { return "Loading…" }
-        if !s.claudeRunning { return "Claude is not running" }
-        return s.signedIn ? "Signed in to Claude" : "Claude is signed out"
+    /// Who uses the account in the header: "Desktop app + CLI", or "Desktop app · CLI: Sam" while the CLI
+    /// uses another account. No CLI part while the CLI is signed out.
+    @ViewBuilder var headerSubtitle: some View {
+        if let s = store.status {
+            let desktop = !s.claudeRunning ? "Desktop app is not running" : s.signedIn ? "Desktop app" : "Desktop app signed out"
+            HStack(spacing: 4) {
+                DesktopAppMark(size: 11)
+                if let cli = s.cliAccount {
+                    if s.signedIn && !s.cliDiffers {
+                        Text("Desktop app +"); CliMark(size: 11); Text("CLI")
+                    } else {
+                        Text(desktop + " ·"); CliMark(size: 11); Text("CLI: \(cli.panelTitle)").truncationMode(.middle)
+                    }
+                } else {
+                    Text(s.claudeRunning && s.signedIn ? "Desktop app signed in" : desktop)
+                }
+            }
+            .accessibilityElement(children: .combine)
+        } else {
+            Text("Loading…")
+        }
     }
 
     var actions: some View {
         HStack(spacing: 8) {
-            Button { store.addAccount() } label: { Label("Add account", systemImage: "person.badge.plus") }
+            Button { store.addLogin() } label: { Label("Add login", systemImage: "plus") }
                 .buttonStyle(Theme.QuietActionButtonStyle(hoverID: "action-add"))
             Button { store.syncNow() } label: { Label("Sync now", systemImage: "arrow.triangle.2.circlepath") }
                 .buttonStyle(Theme.QuietActionButtonStyle(hoverID: "action-sync"))

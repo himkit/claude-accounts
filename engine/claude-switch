@@ -6,23 +6,33 @@ signing in again, and can share sessions across accounts.
 
 Commands:
   list                        human-readable table (default when no command is given)
-  switch <account> [--force]  quit Claude, save this login, load <account>, open Claude
+  switch <account> [--force] [--cli|--no-cli]
+                              quit Claude, save this login, load <account>, open Claude
+                              (--cli: switch the claude CLI too; default: the cliOnSwitch setting)
   add [--force]               quit Claude, save this login, open Claude signed out
   sync [--dry-run]            two-way sync of session lists between "mine" accounts
   backup                      copy all session lists to ~/Backups/claude-sessions
   backups                     list backups
   restore <name>              restore a backup (the current state is backed up first)
   forget <account>            delete the saved login of an account
+  cli switch <account> [--force]  make the claude CLI use the saved CLI login of <account>
+  cli add [--force]           save the CLI login in use, then sign the CLI out on this Mac only
+  cli save                    save the CLI login in use now (the app also does it every 5 minutes)
+  cli forget <account>        delete the saved CLI login of an account
   recover                     finish or roll back a switch that stopped in the middle
   report [--app-setting k=v]  debug report as text, with no emails and no account IDs
-  uninstall                   remove the app, the login item and the CLI link (keeps saved logins and backups)
+  uninstall                   remove the app, the login item and the claude-switch link (keeps saved logins and backups)
   help                        this text
 
 Used by the app (JSON, not documented): status, verify, save-login, tick, usage-cookies, remove, label, mine, not-mine, hide, unhide, pin, unpin, order, set, open-session, update-check, update-install
 
 <account> is a full account UUID or its first 8 characters.
+
+claude CLI logins: never type /logout in claude. It ends the login on the server, and the saved copy
+stops working too. To add an account, use `cli add`, then /login. Quit every claude session before a
+CLI switch: an open session can write its old token back. --force skips that check at your own risk.
 """
-import collections, contextlib, datetime, fcntl, functools, glob, hashlib, json, os, platform, plistlib, re, shutil, sqlite3, subprocess, sys, tempfile, time
+import collections, contextlib, datetime, fcntl, functools, glob, hashlib, json, os, platform, plistlib, pwd, re, shutil, sqlite3, subprocess, sys, tempfile, time
 
 HOME = os.path.expanduser("~")
 APP = os.environ.get("CLAUDE_APP_DIR", f"{HOME}/Library/Application Support/Claude")
@@ -40,6 +50,14 @@ TESTED_VERSIONS = ["4.23118.0"]
 BACKUPS = os.environ.get("CLAUDE_SWITCH_BACKUPS", f"{HOME}/Backups/claude-sessions")
 OLD_LABELS = f"{HOME}/.claude/account-labels.txt"
 CLI_JSON = f"{HOME}/.claude.json"
+# The login of the claude CLI (README, "The claude CLI"): its tokens are in this Keychain item (account: the
+# macOS user name), its account is the "oauthAccount" key of CLI_JSON. Only the default config folder:
+# with CLAUDE_CONFIG_DIR, Claude Code uses other places.
+CLI_SERVICE = "Claude Code-credentials"
+# Saved CLI logins: one Keychain item per account under this service, never a file.
+CLI_SAVED_SERVICE = "Claude Accounts CLI"
+CLI_LOGINS = os.path.join(BASE, "cli-logins.json")  # {account: {savedAt, mode}}; no secrets
+SECURITY = os.environ.get("CLAUDE_SWITCH_SECURITY", "/usr/bin/security")
 TEST = bool(os.environ.get("CLAUDE_SWITCH_TEST"))
 CLAUDE_BIN = "/Applications/Claude.app/Contents/MacOS/Claude"
 BUNDLE_ID = "com.anthropic.claudefordesktop"
@@ -67,7 +85,7 @@ CONFIG_KEYS = ["oauth:tokenCacheV2", "lastKnownAccountUuid", "oauth:tokenCache",
 DEFAULTS = {"syncOnSwitch": False, "autoSaveLogins": True, "dailyBackup": True,
             "backupKeep": 7, "showNameInMenuBar": True, "hidden": [], "labels": {},
             "owned": [], "syncConfirmed": False, "order": [], "pinned": [],
-            "liveUsage": False}
+            "liveUsage": False, "cliOnSwitch": False}
 LIST_KEYS = ("hidden", "labels", "owned", "order", "pinned")
 
 os.umask(0o077)
@@ -170,10 +188,8 @@ def account_dirs():
 
 
 def known_accounts():
-    ids = set(account_dirs()) | {p for p in os.listdir(PROFILES) if not p.startswith(".")}
-    cur = current_account()
-    if cur:
-        ids.add(cur)
+    ids = set(account_dirs()) | {p for p in os.listdir(PROFILES) if not p.startswith(".")} | set(cli_logins())
+    ids |= {a for a in (current_account(), cli_current()) if a}
     return ids
 
 
@@ -412,6 +428,216 @@ def save_current(mode="switch"):
         log(f"no login to save (current={cur or '-'})")
     if mode == "switch":  # exact copy of the state before a change, for recovery
         save_login(LAST_STATE, "switch")
+
+
+# ---------- the claude CLI login ----------
+#
+# The server renews a CLI token every few hours and the old refresh token dies at once. A dead
+# copy put back makes the server lock out that whole login, so: save the login in use before
+# every change, never change it while claude runs in a terminal, and never send /logout.
+
+SECURITY_LINE_MAX = 4000  # `security -i` cuts longer lines
+
+
+def security():
+    """The security tool. A test run must give a fake one: the real Keychain is off limits there."""
+    if TEST and not os.environ.get("CLAUDE_SWITCH_SECURITY"):
+        raise Fail("Test run without CLAUDE_SWITCH_SECURITY: the real Keychain is not used in tests.")
+    return SECURITY
+
+
+def kc_get(service, account):
+    """The value of a generic password in the login keychain, or None when there is none."""
+    r = subprocess.run([security(), "find-generic-password", "-a", account, "-s", service, "-w"],
+                       capture_output=True, text=True, timeout=30)
+    if r.returncode == 44:
+        return None
+    if r.returncode != 0:
+        raise Fail(f'Cannot read the Keychain item "{service}": {r.stderr.strip() or r.returncode}')
+    out = r.stdout.rstrip("\n")
+    if re.fullmatch(r"(?:[0-9a-f]{2})+", out):  # security prints a value with special characters as hex
+        with contextlib.suppress(ValueError, UnicodeDecodeError):
+            out = bytes.fromhex(out).decode()
+    return out
+
+
+def kc_set(service, account, value):
+    hexv = value.encode().hex()
+    q = lambda v: '"' + v.replace("\\", "\\\\").replace('"', '\\"') + '"'
+    line = f"add-generic-password -U -a {q(account)} -s {q(service)} -X {hexv}\n"
+    if len(line) <= SECURITY_LINE_MAX:  # on stdin, the secret stays off the process list
+        r = subprocess.run([security(), "-i"], input=line, capture_output=True, text=True, timeout=30)
+    else:  # as Claude Code itself writes it
+        r = subprocess.run([security(), "add-generic-password", "-U", "-a", account, "-s", service, "-X", hexv],
+                           capture_output=True, text=True, timeout=30)
+    if r.returncode != 0 or kc_get(service, account) != value:  # security -i can exit 0 after an error
+        raise Fail(f'Cannot write the Keychain item "{service}": {r.stderr.strip() or "the value did not stay"}')
+
+
+def kc_delete(service, account):
+    subprocess.run([security(), "delete-generic-password", "-a", account, "-s", service],
+                   capture_output=True, text=True, timeout=30)
+
+
+def cli_user():
+    return os.environ.get("USER") or pwd.getpwuid(os.getuid()).pw_name
+
+
+def cli_config():
+    return read_json(CLI_JSON, {}) or {}
+
+
+def cli_current():
+    """The account the claude CLI uses now, from ~/.claude.json, or ""."""
+    o = cli_config().get("oauthAccount")
+    return o["accountUuid"] if isinstance(o, dict) and isinstance(o.get("accountUuid"), str) else ""
+
+
+def cli_live_creds():
+    raw = kc_get(CLI_SERVICE, cli_user())
+    try:
+        creds = json.loads(raw) if raw else {}
+    except ValueError:
+        raise Fail(f'The Keychain item "{CLI_SERVICE}" is not JSON. Nothing was changed.')
+    return creds if isinstance(creds, dict) else {}
+
+
+def cli_running():
+    """True while claude runs in a terminal. The copies of Claude Code inside the desktop app do not count."""
+    if TEST:
+        return os.path.exists(os.path.join(HOME, ".cli-running"))
+    out = subprocess.run(["ps", "-axo", "comm=,args="], capture_output=True, text=True).stdout
+    for line in out.splitlines():
+        line = line.strip()
+        if line.startswith(("/Applications/Claude.app/", APP + "/")):
+            continue
+        if re.search(r"(^|/)claude(\s|$)|/\.local/share/claude/versions/|@anthropic-ai/claude-code/", line):
+            return True
+    return False
+
+
+def cli_logins():
+    return read_json(CLI_LOGINS, {}) or {}
+
+
+def cli_saved(acc):
+    raw = kc_get(CLI_SAVED_SERVICE, acc)
+    with contextlib.suppress(ValueError, TypeError):
+        blob = json.loads(raw)
+        if isinstance(blob, dict) and isinstance(blob.get("claudeAiOauth"), dict):
+            return blob
+    return None
+
+
+def cli_save_live(mode):
+    """Save the CLI login in use as the login of the account in ~/.claude.json. The caller holds the lock.
+    Writes only when the tokens changed. Returns the account, or "" when the CLI is signed out."""
+    acc, oauth = cli_current(), cli_live_creds().get("claudeAiOauth")
+    if not acc or not isinstance(oauth, dict):
+        return ""
+    old = cli_saved(acc)
+    if not old or old.get("claudeAiOauth") != oauth:
+        kc_set(CLI_SAVED_SERVICE, acc, json.dumps({"claudeAiOauth": oauth, "oauthAccount": cli_config()["oauthAccount"]}))
+        meta = cli_logins()
+        meta[acc] = {"savedAt": time.time(), "mode": mode}
+        write_json(CLI_LOGINS, meta)
+        log(f"saved CLI login of {acc} ({mode})")
+    return acc
+
+
+def cli_write_config(oauth_account):
+    """Set (or, with None, remove) oauthAccount in ~/.claude.json. Every other key stays."""
+    cfg = cli_config()
+    if oauth_account is None:
+        cfg.pop("oauthAccount", None)
+    else:
+        cfg["oauthAccount"] = oauth_account
+    mode = os.stat(CLI_JSON).st_mode & 0o777 if os.path.exists(CLI_JSON) else 0o600
+    write_json(CLI_JSON, cfg)
+    os.chmod(CLI_JSON, mode)
+
+
+def cli_apply(acc):
+    """Make the claude CLI use the saved login of `acc`: the tokens first, then the account.
+    Other keys of the Keychain item (MCP logins) stay."""
+    blob = cli_saved(acc)
+    if not blob:
+        raise Fail(f"The saved CLI login of {acc[:8]} is gone.")
+    creds = cli_live_creds()
+    creds["claudeAiOauth"] = blob["claudeAiOauth"]
+    kc_set(CLI_SERVICE, cli_user(), json.dumps(creds))
+    checkpoint("cli-keychain")
+    cli_write_config(blob["oauthAccount"])
+    checkpoint("cli-config")
+
+
+def cli_refusal(target):
+    """Why the CLI cannot switch to `target` now, or None."""
+    if not cli_logins().get(target):
+        return (f"No CLI login is saved for {target[:8]}. Add one: Add login, choose CLI (or claude-switch cli add), "
+                "then sign in to this account in claude with /login.")
+    if cli_running():
+        return "claude runs in a terminal. Quit every claude session first, then switch again."
+    return None
+
+
+def cli_switch(target, force=False, resolved=False):
+    target = target if resolved else resolve(target)
+    require_no_pending()
+    why = cli_refusal(target)
+    if why and not (force and why.startswith("claude runs")):
+        raise Fail(why)
+    if cli_current() == target and cli_live_creds().get("claudeAiOauth"):
+        return {"ok": True, "account": target, "unchanged": True}
+    with lock():
+        log(f"cli switch to {target}{' (forced while claude runs)' if why else ''}")
+        checkpoint("cli-started", op="cli-switch", target=target, source=cli_current())
+        cli_save_live("switch")
+        checkpoint("cli-saved")
+        cli_apply(target)
+        end_journal()
+    log(f"CLI switched to {target}")
+    return {"ok": True, "account": target}
+
+
+CLI_ADD_WARNING = ("The claude CLI is signed out on this Mac only. Run claude and sign in with the other "
+                   "account (/login). The app saves that login within 5 minutes. Do not use /logout: it ends "
+                   "the login on the server, and its saved copy stops working too.")
+
+
+def cli_add(force=False):
+    require_no_pending()
+    if cli_running() and not force:
+        raise Fail("claude runs in a terminal. Quit every claude session first.")
+    with lock():
+        saved = cli_save_live("switch")
+        creds = cli_live_creds()
+        if "claudeAiOauth" in creds:
+            creds.pop("claudeAiOauth")
+            kc_set(CLI_SERVICE, cli_user(), json.dumps(creds))
+        cli_write_config(None)
+    log(f"cli add (saved {saved or '-'}, CLI signed out on this Mac)")
+    return {"ok": True, "saved": saved, "message": CLI_ADD_WARNING}
+
+
+def cli_save():
+    with lock():
+        if pending():
+            raise Fail("A switch is not finished. Run recover first.")
+        acc = cli_save_live("manual")
+    if not acc:
+        raise Fail("The claude CLI is not signed in. Run claude, then /login.")
+    return {"ok": True, "account": acc}
+
+
+def cli_forget(acc):
+    """Delete the saved CLI login of `acc` (a full account ID). Its live login, if in use, stays."""
+    kc_delete(CLI_SAVED_SERVICE, acc)
+    meta = cli_logins()
+    if meta.pop(acc, None) is not None:
+        write_json(CLI_LOGINS, meta)
+    log(f"forgot CLI login of {acc}")
+    return {"ok": True}
 
 
 # ---------- sessions ----------
@@ -950,6 +1176,7 @@ def status():
     switched = switch_times()
     limits = limit_hits()
     dirs = account_dirs()
+    cli_cur, cli_meta = cli_current(), cli_logins()
     accounts = []
     for a in known_accounts():
         files = [f for d in dirs.get(a, []) for f in glob.glob(os.path.join(d, "local_*.json"))]
@@ -962,6 +1189,8 @@ def status():
             "current": a == cur, "hidden": a in s["hidden"], "owned": a in s["owned"],
             "switchedAt": switched.get(a, 0), "details": account_details(cli.get(a, {})),
             "limit": limits.get(a),
+            "cli": {"saved": a in cli_meta, "savedAt": (cli_meta.get(a) or {}).get("savedAt", 0),
+                    "current": a == cli_cur},
         })
     accounts.sort(key=lambda x: (not x["current"], -x["sessions"], -x["lastUsed"], x["id"]))
     v = claude_version()
@@ -971,6 +1200,7 @@ def status():
             "layoutProblems": layout_problems(),
             # A journal while the lock is held is a switch in progress, not one to repair.
             "switchRunning": running, "pendingRecovery": pending() is not None and not running,
+            "cliCurrent": cli_cur, "cliRunning": cli_running(),
             "settings": {k: val for k, val in s.items() if k not in ("labels", "importedV1Labels", "verifiedVersions", "owned")},
             "accounts": accounts, "paused": paused_sessions()}
 
@@ -1066,23 +1296,27 @@ def account_emails(st):
 
 def cmd_list():
     st = status()
-    print(f"{'':2} {'ACCOUNT':9} {'SESSIONS':>8}  {'LOGIN':6} NAME")
+    print(f"{'':2} {'ACCOUNT':9} {'SESSIONS':>8}  {'DESKTOP':7} {'CLI':6} NAME")
     for a in st["accounts"]:
         mark = "->" if a["current"] else ""
         login = "saved" if a["savedLogin"] else "-"
-        print(f"{mark:2} {a['id'][:8]:9} {a['sessions']:>8}  {login:6} {a['name'] or '(no name)'}")
-    print("\n-> = account the desktop app uses now.")
+        cli = "in use" if a["cli"]["current"] else "saved" if a["cli"]["saved"] else "-"
+        print(f"{mark:2} {a['id'][:8]:9} {a['sessions']:>8}  {login:7} {cli:6} {a['name'] or '(no name)'}")
+    print("\n-> = account the desktop app uses now. DESKTOP = desktop login. CLI = login of the claude CLI.")
     if st["paused"]:
         print(f"\nStopped on usage limit: {len(st['paused'])}")
         for p in st["paused"]:
             print(f"  - {p['title']}  (resets {p['resets'] or '?'})")
 
 
-def switch(target, force=False):
+def switch(target, force=False, cli=None):
+    """Switch the desktop app. `cli`: True or False to switch the claude CLI too or not; None follows
+    the setting cliOnSwitch. The CLI switch runs after the desktop switch is complete; when it cannot
+    run, the desktop switch still counts and the result says why ("cli": "kept", "cliMessage")."""
     target = resolve(target)
     require_no_pending()
     if not profile_meta(target):
-        raise Fail("No saved login for this account. Click Add account and sign in with it one time.")
+        raise Fail("No desktop login is saved for this account. Click Add login, choose Desktop app, and sign in with it one time.")
     version, warn = guard(force)
     with lock():
         log(f"switch to {target}")
@@ -1105,6 +1339,21 @@ def switch(target, force=False):
     out = {"ok": True, "account": target, "shared": shared}
     if warn:
         out["warning"] = warn
+    if cli if cli is not None else settings()["cliOnSwitch"]:
+        if cli_current() == target:
+            out["cli"] = "same"
+        elif cli is None and not cli_logins().get(target):
+            pass  # the setting asks for the CLI only where a CLI login is saved
+        else:
+            why = cli_refusal(target)
+            try:
+                if not why:
+                    cli_switch(target, resolved=True)
+            except Fail as e:
+                why = str(e)
+            out.update({"cli": "kept", "cliMessage": why} if why else {"cli": "switched"})
+            if why:
+                log(f"CLI kept on {cli_current() or '-'}: {why}")
     return out
 
 
@@ -1222,6 +1471,7 @@ def finish_remove(j):
         shutil.rmtree(src)
     checkpoint("moved")
     shutil.rmtree(os.path.join(PROFILES, acc), ignore_errors=True)
+    cli_forget(acc)
     checkpoint("login-deleted")
     drop_from_settings(acc)
     checkpoint("settings-cleaned")
@@ -1232,7 +1482,9 @@ def remove(acc):
     with lock():  # check inside the lock: a running switch changes the current account
         require_no_pending()
         if acc == current_account():
-            raise Fail("This is the current account of Claude. Switch to another account first, then remove it.")
+            raise Fail("The desktop app uses this account. Switch the desktop app to another account first, then remove it.")
+        if acc == cli_current():
+            raise Fail("The claude CLI uses this account. Switch the CLI to another account first, then remove it.")
         log(f"remove account {acc}")
         name = f"removed-{datetime.datetime.now():%Y%m%d-%H%M%S}-{acc[:8]}"
         dest = os.path.join(BACKUPS, name)
@@ -1275,8 +1527,8 @@ def save_signed_in(target):
     if cur != target:
         log(f"sign in to save: expected {target}, Claude is on {cur}")
         return {"ok": True, "saved": False, "match": False, "expected": target, "current": cur,
-                "message": f"Claude is signed in to another account ({cur[:8]}). Nothing was saved. "
-                           "In Claude, sign out. Then sign in to the account you picked."}
+                "message": f"The desktop app is signed in to another account ({cur[:8]}). Nothing was saved. "
+                           "In the desktop app, sign out. Then sign in to the account you picked."}
     try:
         with lock():
             if pending():
@@ -1310,6 +1562,12 @@ def recover():
         step = j.get("step")
         if j.get("op") == "remove":
             action = recover_remove(j)
+        elif j.get("op") == "cli-switch":
+            if step == "cli-started":
+                action = "nothing to undo"  # no file or Keychain item was changed yet
+            else:
+                cli_apply(j["target"])         # both writes again: the target is complete after
+                action = "finished"
         elif step in ("loaded", "synced"):
             action = "finished"            # the target login is complete
         elif step == "saved" and os.path.isdir(LAST_STATE):
@@ -1317,7 +1575,7 @@ def recover():
             action = "rolled back"
         else:
             action = "nothing to undo"     # no file was changed yet
-        if j.get("op") != "remove":    # a removal does not quit Claude
+        if j.get("op") not in ("remove", "cli-switch"):  # these do not quit Claude
             open_claude()
         end_journal()
     log(f"recover: {action} ({j.get('op')} to {j.get('target')}, stopped after {step})")
@@ -1359,6 +1617,14 @@ def tick():
                 meta = profile_meta(cur)
                 if (not meta or time.time() - meta.get("savedAt", 0) > 6 * 3600) and save_live_login(cur, "auto"):
                     done.append("login")
+            if s["autoSaveLogins"]:
+                try:
+                    before = cli_logins()
+                    acc = cli_save_live("auto")
+                    if acc and cli_logins().get(acc) != before.get(acc):
+                        done.append("cli-login")
+                except Fail as e:  # the Keychain is locked or the item is odd: try next time
+                    log(f"tick: CLI login not saved: {e}")
             today = os.path.join(BACKUPS, f"{datetime.date.today():%Y-%m-%d}")
             if s["dailyBackup"] and not os.path.isdir(today) and os.path.isdir(SESS):
                 backup(s["backupKeep"])
@@ -1592,8 +1858,22 @@ def main(argv):
     elif cmd == "list":
         return cmd_list()
     elif cmd == "switch":
-        rest = [a for a in args if a != "--force"]
-        out = switch(rest[0] if rest else "", force="--force" in args)
+        rest = [a for a in args if a not in ("--force", "--cli", "--no-cli")]
+        cli = True if "--cli" in args else False if "--no-cli" in args else None
+        out = switch(rest[0] if rest else "", force="--force" in args, cli=cli)
+    elif cmd == "cli":
+        sub, rest = (args[0] if args else ""), [a for a in args[1:] if a != "--force"]
+        force = "--force" in args
+        if sub == "switch":
+            out = cli_switch(rest[0] if rest else "", force=force)
+        elif sub == "add":
+            out = cli_add(force=force)
+        elif sub == "save":
+            out = cli_save()
+        elif sub == "forget":
+            out = cli_forget(resolve(rest[0] if rest else ""))
+        else:
+            raise Fail("Usage: cli switch <account> [--force] | cli add [--force] | cli save | cli forget <account>")
     elif cmd == "verify":
         out = verify(args[0] if args else "")
     elif cmd == "add":

@@ -46,14 +46,14 @@ struct WelcomeView: View {
         VStack(alignment: .leading, spacing: 14) {
             Image(systemName: "person.2.circle.fill").font(.system(size: 44)).foregroundStyle(.tint)
             Text("Welcome to Claude Accounts").font(.title2.bold())
-            Text("Switch the Claude desktop app between your accounts with one click. You never lose a session.")
+            Text("Switch the Claude desktop app, and if you want the claude CLI, between your accounts with one click. You never lose a session.")
             VStack(alignment: .leading, spacing: 10) {
-                point("key.fill", "Sign in to each account one time. The app saves the login and switches with one click.")
+                point("key.fill", "Sign in to each account one time in the desktop app. The app saves the desktop login and switches with one click.")
                 point("arrow.triangle.2.circlepath", "Keep the session lists of your own accounts in sync.")
                 point("pause.circle", "Get a notification when a session stops on the usage limit.")
                 point("externaldrive", "Daily backups, and a restore that can be undone.")
             }
-            Text("The Terminal `claude` CLI is not changed. It keeps its own login.")
+            Text("The `claude` CLI in your terminals has its own login. To switch it too, add a CLI login later (optional).")
                 .font(.caption).foregroundStyle(.secondary)
         }
     }
@@ -68,7 +68,7 @@ struct WelcomeView: View {
     var accounts: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Your accounts").font(.title3.bold())
-            Text("Turn on Mine for each account that is yours. Sync uses only these accounts. To add a login that is missing, click Add account and sign in one time.")
+            Text("Turn on Mine for each account that is yours. Sync uses only these accounts. To add a login that is missing, click Add login and sign in one time.")
                 .fixedSize(horizontal: false, vertical: true).foregroundStyle(.secondary)
             ScrollView {
                 VStack(spacing: 4) {
@@ -77,7 +77,7 @@ struct WelcomeView: View {
                             Avatar(account: a, size: 26)
                             VStack(alignment: .leading, spacing: 1) {
                                 Text(a.title).lineLimit(1).truncationMode(.middle)
-                                Text("\(a.sessions) sessions · " + (a.savedLogin ? "login saved" : "no saved login"))
+                                Text("\(a.sessions) sessions · " + (a.savedLogin ? "desktop login saved" : "no desktop login"))
                                     .font(.caption).foregroundStyle(a.savedLogin ? .green : .secondary)
                             }
                             Spacer()
@@ -89,7 +89,7 @@ struct WelcomeView: View {
                     }
                 }
             }
-            Button { store.addAccount() } label: { Label("Add account…", systemImage: "person.badge.plus") }
+            Button { store.addLogin() } label: { Label("Add login…", systemImage: "plus") }
         }
     }
 
