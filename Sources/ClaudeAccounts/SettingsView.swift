@@ -101,8 +101,11 @@ struct GeneralTab: View {
             }
             EngineToggle(title: "Show account name in menu bar", help: "Show the active account next to the icon.",
                          key: "showNameInMenuBar", value: \.showNameInMenuBar)
-            EngineToggle(title: "Save logins automatically", help: "Every 5 minutes, save the login Claude uses now.",
+            EngineToggle(title: "Save logins automatically", help: "Every 5 minutes, save the desktop login and the CLI login in use.",
                          key: "autoSaveLogins", value: \.autoSaveLogins)
+            EngineToggle(title: "Switch the CLI with the desktop app",
+                         help: "The Switch button then changes both, when a CLI login is saved for that account and claude does not run. The menu next to Switch always lets you pick one. Off by default.",
+                         key: "cliOnSwitch", value: \.cliOnSwitchOn)
             if store.status?.settings.liveUsageOn == true {
                 Toggle(isOn: Binding(get: { store.usageWarningOn }, set: { store.setUsageWarning($0) })) {
                     VStack(alignment: .leading, spacing: 4) {
@@ -114,7 +117,7 @@ struct GeneralTab: View {
             }
             Section("Keyboard shortcuts") {
                 ShortcutToggle(key: .openPanel, title: "Open the panel")
-                ShortcutToggle(key: .nextAccount, title: "Switch to the next account")
+                ShortcutToggle(key: .nextAccount, title: "Switch the desktop app to the next account")
             }
             Section("Updates") {
                 HStack {
@@ -179,16 +182,20 @@ struct AccountsTab: View {
                     if liveOn, let state = store.status?.liveState(for: a.id, cache: store.liveCache) {
                         SettingsUsageCell(state: state)
                     } else if liveOn {
-                        Text("—").foregroundStyle(.secondary).help("No usage for this account: it has no saved login.")
+                        Text("—").foregroundStyle(.secondary).help("No usage for this account: it has no saved desktop login.")
                     } else {
                         Text(a.lastLimitText()).lineLimit(1).foregroundStyle(a.limit == nil ? .secondary : .primary)
                             .help(a.limit.map { "Resets \($0.resets.isEmpty ? "at an unknown time" : $0.resets)" } ?? "No usage limit in the last 8 days")
                     }
                 }.width(min: 110, ideal: 140)
-                TableColumn("Login") { a in
-                    Text(a.savedLogin ? (a.current ? "Active" : "Saved") : "—")
-                        .foregroundStyle(a.savedLogin ? .green : .secondary)
-                }.width(55)
+                // Desktop login and CLI login in one column: a dot = in use, plain = saved, faint = none.
+                TableColumn("Logins") { a in
+                    HStack(spacing: 10) {
+                        LoginMark(desktop: true, inUse: a.current, saved: a.savedLogin, name: "Desktop app")
+                        LoginMark(desktop: false, inUse: a.cliCurrent, saved: a.cliSaved, name: "CLI")
+                    }
+                    .help(a.loginsHelp)
+                }.width(60)
                 TableColumn("Mine") { a in
                     Toggle("", isOn: Binding(get: { a.owned }, set: { store.setOwned(a, $0) })).labelsHidden()
                 }.width(40)
@@ -205,13 +212,13 @@ struct AccountsTab: View {
                     .dropDestination(for: String.self) { index, ids in store.reorder(ids, to: index) }
             }
             HStack {
-                Button { store.addAccount() } label: { Label("Add account…", systemImage: "person.badge.plus") }
+                Button { store.addLogin() } label: { Label("Add login…", systemImage: "plus") }
                 Spacer()
                 Text("Drag to sort. Only accounts marked as mine take part in sync.").font(.caption).foregroundStyle(.secondary)
             }
             Divider()
             EngineToggle(title: "Show live usage from claude.ai",
-                         help: "Shows the 5-hour and weekly usage under each account. The app sends one request to claude.ai for each account, with that account's own saved login. macOS asks you one time to allow access to the \"Claude Safe Storage\" key. Off by default.",
+                         help: "Shows the 5-hour and weekly usage under each account. The app sends one request to claude.ai for each account, with that account's own saved desktop login. macOS asks you one time to allow access to the \"Claude Safe Storage\" key. Off by default.",
                          key: "liveUsage", value: \.liveUsageOn)
             if let problem = store.liveUsageProblem {
                 Label(problem, systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.orange)
@@ -318,7 +325,7 @@ struct AdvancedTab: View {
             }
             Section("Files") {
                 Button("Open log") { store.openLog() }
-                Button("Show saved logins folder") {
+                Button("Show saved desktop logins") {
                     NSWorkspace.shared.open(URL(fileURLWithPath: NSHomeDirectory() + "/Library/Application Support/Claude Account Switcher"))
                 }
                 LabeledContent("Engine", value: store.engine.path.replacingOccurrences(of: NSHomeDirectory(), with: "~"))
@@ -371,7 +378,7 @@ struct UninstallSection: View {
     var body: some View {
         Section("Uninstall") {
             HStack {
-                Text("Remove the app, the login item and the CLI commands. Saved logins and backups stay.")
+                Text("Remove the app, the login item and the claude-switch command. Saved desktop and CLI logins and backups stay.")
                     .font(.callout).foregroundStyle(.secondary)
                 Spacer()
                 Button("Uninstall…") { store.uninstall() }  // the engine refuses while a switch runs
@@ -398,5 +405,25 @@ struct SettingsUsageCell: View {
             Label("Unavailable", systemImage: "exclamationmark.circle").font(.caption).foregroundStyle(.secondary)
                 .lineLimit(1).help(reason)
         }
+    }
+}
+
+/// One login in the Logins column: an accent dot while in use, plain when saved, faint when none.
+struct LoginMark: View {
+    let desktop: Bool
+    let inUse: Bool
+    let saved: Bool
+    let name: String
+
+    var body: some View {
+        Group {
+            if desktop { DesktopAppMark(size: 12) } else { CliMark(size: 13).foregroundStyle(.secondary) }
+        }
+        .opacity(inUse || saved ? 1 : 0.25)
+        .saturation(inUse || saved ? 1 : 0)
+        .overlay(alignment: .bottomTrailing) {
+            if inUse { Circle().fill(Color.accentColor).frame(width: 5, height: 5).offset(x: 3, y: 2) }
+        }
+        .accessibilityLabel("\(name): " + (inUse ? "in use" : saved ? "saved" : "none"))
     }
 }

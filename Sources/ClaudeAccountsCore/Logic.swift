@@ -91,38 +91,44 @@ public extension Status {
                 ? "A removal of an account stopped in the middle. It is now finished. Its sessions are in the backups."
                 : "A removal of an account stopped before it changed anything. The account is unchanged."
         }
+        if json["op"] as? String == "cli-switch" {
+            return json["action"] as? String == "finished"
+                ? "A CLI switch stopped in the middle. It is now finished."
+                : "A CLI switch stopped before it changed anything. The CLI is unchanged."
+        }
         switch json["action"] as? String {
-        case "rolled back": return "A switch stopped in the middle (after \(step)). Your previous login is back."
+        case "rolled back": return "A switch stopped in the middle (after \(step)). The previous desktop login is back."
         case "finished": return "A switch stopped in the middle (after \(step)). It is now finished."
-        default: return "A switch stopped before it changed anything. Claude is unchanged."
+        default: return "A switch stopped before it changed anything. The desktop app is unchanged."
         }
     }
 
-    /// Claude must always keep its signed-in account, so the current account cannot be removed.
-    func canRemove(_ a: Account) -> Bool { !a.current }
+    /// The desktop app and the CLI always keep their signed-in account, so neither can be removed.
+    func canRemove(_ a: Account) -> Bool { !a.current && !a.cliCurrent }
 
     /// Why `a` cannot be removed now, or nil when it can. `status` is nil before the first refresh.
     static func removeRefusal(_ status: Status?, _ a: Account) -> String? {
         guard let status else { return "The app has not read the accounts yet. Try again in a moment." }
-        return status.canRemove(a) ? nil : "You cannot remove the current account. Switch to another account first."
+        if a.current { return "The desktop app uses this account. Switch the desktop app to another account first." }
+        return status.canRemove(a) ? nil : "The CLI uses this account. Switch the CLI to another account first."
     }
 
     /// Title and text of the confirm dialog for `claude-switch remove`.
     func removeConfirmation(_ a: Account) -> (title: String, text: String) {
         ("Remove \(a.title)?",
-         "The app deletes the saved login, the name and the settings of this account. "
+         "The app deletes the saved desktop login, the saved CLI login, the name and the settings of this account. "
          + "Sync no longer uses it. Its sessions move into the backups. "
          + "To get them back, restore \"Removed account \(a.id.prefix(8))\" in Backups.\n\n"
-         + "The account comes back only when you sign in to it again in Claude.")
+         + "The account comes back only when you sign in to it again in the desktop app or the CLI.")
     }
 
     /// Banner for the result of `claude-switch save-login <account>`, or nil while Claude is not signed in yet.
     static func signInResult(_ json: [String: Any], title: String) -> Banner? {
         if json["saved"] as? Bool == true {
-            return .success("Login of \(title) is saved. You can now switch to it with one click.")
+            return .success("The desktop login of \(title) is saved. You can now switch the desktop app to it with one click.")
         }
         if json["match"] as? Bool == false {
-            return .warning(json["message"] as? String ?? "Claude is signed in to another account. The login of \(title) was not saved.")
+            return .warning(json["message"] as? String ?? "The desktop app is signed in to another account. The desktop login of \(title) was not saved.")
         }
         return nil
     }
@@ -242,5 +248,66 @@ public extension Status {
     func newlyPaused(since previous: Status?) -> [PausedSession] {
         let old = Set(previous?.paused.map(\.id) ?? [])
         return paused.filter { !old.contains($0.id) }
+    }
+}
+
+/// What the Switch button of an account changes: the desktop app, the claude CLI, or both.
+public enum SwitchTarget: String, CaseIterable, Sendable {
+    case both, desktop, cli
+
+    /// The menu item under the Switch button.
+    public var menuTitle: String {
+        switch self {
+        case .both: "Switch desktop app and CLI"
+        case .desktop: "Switch desktop app only"
+        case .cli: "Switch CLI only"
+        }
+    }
+
+    /// The small second line of the Switch button: what a click changes.
+    public var buttonDetail: String {
+        switch self {
+        case .both: "Desktop + CLI"
+        case .desktop: "Desktop app"
+        case .cli: "CLI only"
+        }
+    }
+
+    /// The help text of the Switch button.
+    public var help: String {
+        switch self {
+        case .both: "Switch the desktop app and the CLI to this account"
+        case .desktop: "Switch the desktop app to this account"
+        case .cli: "Switch the CLI to this account"
+        }
+    }
+}
+
+/// The Switch control of one account row: the main button and the targets its menu allows.
+public struct SwitchChoices: Equatable, Sendable {
+    /// What a click on the main button does; nil when there is nothing to switch.
+    public let primary: SwitchTarget?
+    public let enabled: Set<SwitchTarget>
+}
+
+public extension Status {
+    /// The claude CLI's account, or nil when the CLI is signed out or the engine is older.
+    var cliAccount: Account? { cliCurrent.flatMap { id in id.isEmpty ? nil : account(id) } }
+
+    /// The Claude app and the claude CLI use different accounts (and the CLI uses one).
+    var cliDiffers: Bool { cliAccount.map { $0.id != current } ?? false }
+
+    /// The Switch control of `a`. The desktop app needs a saved login, the CLI a saved CLI login; the
+    /// main button follows the "Switch the CLI with the desktop app" setting when both are possible.
+    func switchChoices(_ a: Account) -> SwitchChoices {
+        let desktop = a.savedLogin && !a.current
+        let cli = a.cliSaved && !a.cliCurrent
+        var on = Set<SwitchTarget>()
+        if desktop { on.insert(.desktop) }
+        if cli { on.insert(.cli) }
+        if desktop && cli { on.insert(.both) }
+        let primary: SwitchTarget? = settings.cliOnSwitchOn && on.contains(.both) ? .both
+            : desktop ? .desktop : cli ? .cli : nil
+        return SwitchChoices(primary: primary, enabled: on)
     }
 }

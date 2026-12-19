@@ -47,6 +47,16 @@ struct ClaudeAccountsApp: App {
                 exit(0)
             }
         }
+        if let i = args.firstIndex(of: "--render-quit-sessions"), i + 1 < args.count {
+            let path = args[i + 1]
+            Task { @MainActor in
+                let demo = [CliSession(pid: 1, cwd: "~/code/billing-api", app: "Terminal"),
+                            CliSession(pid: 2, cwd: "~/code/web", app: "iTerm2"),
+                            CliSession(pid: 3, cwd: "~/code/claude-accounts", app: "Visual Studio Code")]
+                await renderAlert(Dialog.quitSessionsAlert("Quit 3 claude sessions, then switch the CLI to Sam?", demo), path, dark: dark)
+                exit(0)
+            }
+        }
         if let i = args.firstIndex(of: "--render-welcome"), i + 2 < args.count {
             let page = Int(args[i + 1]) ?? 0, path = args[i + 2]
             Task { @MainActor in
@@ -78,10 +88,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         store.menuBar = bar
         bar.install()
         menuBar = bar
-        DispatchQueue.main.async { self.dropSettingsMenuItem() }
+        DispatchQueue.main.async { self.dropSettingsMenuItem(); self.closeEmptySettingsWindow() }
+        settingsWindowObserver = NotificationCenter.default.addObserver(
+            forName: NSWindow.didBecomeKeyNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.closeEmptySettingsWindow() }
+        }
     }
 
-    func applicationDidBecomeActive(_ notification: Notification) { dropSettingsMenuItem() }
+    func applicationDidBecomeActive(_ notification: Notification) { dropSettingsMenuItem(); closeEmptySettingsWindow() }
+
+    private var settingsWindowObserver: Any?
+
+    /// SwiftUI can open the empty Settings scene by itself, as a blank window (seen at launch on
+    /// macOS 26). The app's Settings window is the Store's own NSWindow, so the SwiftUI one is
+    /// closed whenever it shows.
+    private func closeEmptySettingsWindow() {
+        let name = "com_apple_SwiftUI_Settings_window"
+        for w in NSApp.windows where w.isVisible && (w.frameAutosaveName == name || w.identifier?.rawValue == name) {
+            w.close()
+        }
+    }
 
     /// SwiftUI's default app menu has "Settings… ⌘," for the empty Settings scene; the app has
     /// its own Settings window, so that item would open a blank window. SwiftUI installs the menu
