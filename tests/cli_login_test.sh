@@ -135,6 +135,20 @@ live_login DDDDDDDD-4 rt-d1; E cli save >/dev/null
 check "it shows in status" '[ "$(acct DDDD "a[\"cli\"][\"saved\"]")" = True ]'
 check "list has a CLI column" 'E list | grep -q CLI'
 
+echo "claude sessions in terminals"
+check "cli sessions: none" '[ "$(E cli sessions | py "import json,sys;print(len(json.load(sys.stdin)[\"sessions\"]))")" = 0 ]'
+echo '[{"pid":0,"cwd":"~/a","app":"Terminal"},{"pid":0,"cwd":"~/b","app":"iTerm2"}]' > "$HOME/.cli-running"
+check "cli sessions lists folder and app" 'E cli sessions | grep -q "\"cwd\": \"~/b\", \"app\": \"iTerm2\""'
+out="$(E cli quit-sessions)"
+check "quit-sessions quits all of them" 'echo "$out" | py "import json,sys;d=json.load(sys.stdin);assert d[\"ok\"] and len(d[\"quit\"])==2 and not d[\"stillRunning\"]"'
+check "...then the CLI is not refused" '[ ! -e "$HOME/.cli-running" ] && E cli switch DDDDDDDD >/dev/null'
+echo '[{"pid":0,"cwd":"~/a","app":"Terminal"},{"pid":0,"cwd":"~/b","app":"VS Code","stuck":true}]' > "$HOME/.cli-running"
+out="$(E cli quit-sessions)"
+check "a session that does not quit is reported" 'echo "$out" | py "import json,sys;d=json.load(sys.stdin);assert not d[\"ok\"] and len(d[\"quit\"])==1 and d[\"stillRunning\"][0][\"cwd\"]==\"~/b\""'
+check "...and the CLI still refuses to switch" '! E cli switch BBBBBBBB >/dev/null && grep -q "claude runs" "$T/err"'
+check "quit-sessions is logged" 'grep -q "cli quit-sessions: 1 quit, 1 still running" "$CLAUDE_SWITCH_HOME/switch.log"'
+rm -f "$HOME/.cli-running"
+
 echo "forget and remove"
 E cli forget DDDDDDDD >/dev/null
 check "cli forget deletes the saved tokens" '[ -z "$(kc "$SAVED" DDDDDDDD-4)" ]'

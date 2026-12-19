@@ -227,8 +227,13 @@ final class Store: ObservableObject {
         Task {
             guard await Dialog.confirm(cliToo ? "Switch the desktop app and the CLI to \(a.title)?" : "Switch the desktop app to \(a.title)?",
                 "The desktop app quits, loads the saved desktop login of this account, and opens again. Your current desktop login is saved first, so you can switch back at any time.\n\nRunning tasks in the desktop app stop. Finish them first."
-                    + (cliToo ? "\n\nThe CLI switches too. Quit claude in your terminals first." : ""),
+                    + (cliToo ? "\n\nThe CLI switches too." : ""),
                 ok: "Switch") else { return }
+            var quitSessions: [CliSession] = []
+            if cliToo {
+                guard let q = await quitCliSessionsFirst("then switch the desktop app and the CLI to \(a.title)?") else { return }
+                quitSessions = q
+            }
             let cliArg = withCli.map { [$0 ? "--cli" : "--no-cli"] } ?? []
             guard let r = await perform("Switching the desktop app to \(a.title)… If Claude asks to confirm the quit, click Quit.", ["switch", a.id] + cliArg) else { return }
             let shared = r["shared"] as? Int ?? 0
@@ -243,7 +248,7 @@ final class Store: ObservableObject {
             if obj["ok"] as? Bool == true {
                 recordSuccessfulSwitch()
                 let text = "The desktop app uses \(a.title)." + (cli == "switched" ? " The CLI uses it too." : "")
-                    + (shared > 0 ? " \(shared) sessions shared." : "")
+                    + (shared > 0 ? " \(shared) sessions shared." : "") + resumeText(quitSessions)
                 banner = warnings.isEmpty ? .success(text) : .warning(([text] + warnings).joined(separator: " "))
                 notifier.say("Desktop app switched", text)
             } else {
@@ -256,13 +261,57 @@ final class Store: ObservableObject {
     /// Make the claude CLI in the terminals use the saved CLI login of `a`. The desktop app does not change.
     func cliSwitch(_ a: Account) {
         Task {
-            guard await Dialog.confirm("Switch the CLI to \(a.title)?",
-                "New claude sessions in your terminals use this account. The desktop app does not change.\n\nQuit every claude session first: an open session can write its old login back. The app refuses while claude runs.",
-                ok: "Switch CLI") else { return }
+            let open = await cliSessions()
+            if open.isEmpty {
+                guard await Dialog.confirm("Switch the CLI to \(a.title)?",
+                    "New claude sessions in your terminals use this account. The desktop app does not change.",
+                    ok: "Switch CLI") else { return }
+            }
+            guard let quit = await quitCliSessionsFirst("then switch the CLI to \(a.title)?", open) else { return }
             if await perform("Switching the CLI…", ["cli", "switch", a.id]) != nil {
-                banner = .success("The CLI now uses \(a.title). Start claude again in your terminals.")
+                banner = .success("The CLI now uses \(a.title)." + (quit.isEmpty ? " Start claude again in your terminals." : resumeText(quit)))
             }
         }
+    }
+
+    /// The claude sessions in terminals and editors; [] also when the engine cannot list them.
+    func cliSessions() async -> [CliSession] {
+        struct List: Decodable { let sessions: [CliSession] }
+        let r = await run(["cli", "sessions"])
+        return (try? JSONDecoder().decode(List.self, from: Data(r.output.utf8)))?.sessions ?? []
+    }
+
+    /// Before a CLI switch: when claude sessions are open, ask to quit them (the engine sends SIGTERM and
+    /// waits up to 5 s), so none can write its old login back. Returns the quit sessions ([] when none
+    /// was open), or nil when the user cancels or a session did not quit (the banner says which).
+    /// `question` ends the dialog title: "Quit 2 claude sessions, <question>".
+    func quitCliSessionsFirst(_ question: String, _ known: [CliSession]? = nil) async -> [CliSession]? {
+        var open = known ?? []
+        if known == nil { open = await cliSessions() }
+        guard !open.isEmpty else { return [] }
+        let n = open.count == 1 ? "1 claude session" : "\(open.count) claude sessions"
+        guard await Dialog.confirmQuitSessions("Quit \(n), \(question)", open) else { return nil }
+        busy = "Quitting claude sessions…"; banner = nil
+        let r = await run(["cli", "quit-sessions"])
+        busy = nil
+        guard let q = try? JSONDecoder().decode(CliQuitResult.self, from: Data(r.output.utf8)) else {
+            banner = .error(r.output); return nil
+        }
+        guard q.ok else {
+            let left = q.stillRunning.count == 1 ? "1 claude session did not quit" : "\(q.stillRunning.count) claude sessions did not quit"
+            banner = .error("\(left), so the CLI did not switch: " + q.stillRunning.map(\.line).joined(separator: ", ")
+                            + ". Quit it in its terminal (type /exit), then switch again.")
+            await refresh()
+            return nil
+        }
+        return q.quit
+    }
+
+    /// " 2 claude sessions were quit. To open them again, run:\ncd … && claude --continue", or "".
+    func resumeText(_ quit: [CliSession]) -> String {
+        guard !quit.isEmpty else { return "" }
+        let n = quit.count == 1 ? "1 claude session was" : "\(quit.count) claude sessions were"
+        return " \(n) quit. To open them again, run:\n" + CliSession.resumeCommands(quit).joined(separator: "\n")
     }
 
     /// Add a CLI login: save the one in use, then sign the CLI out on this Mac only. The user signs in
@@ -702,6 +751,39 @@ enum Dialog {
 
     static func confirm(_ title: String, _ text: String, ok: String) async -> Bool {
         await run(alert(title, text, ok: ok)) == .alertFirstButtonReturn
+    }
+
+    /// Quit the claude sessions in terminals? Lists each one (folder · app). "Quit and Switch" is the
+    /// destructive button; Cancel is the default (Return), so a quick Return quits nothing.
+    static func confirmQuitSessions(_ title: String, _ sessions: [CliSession]) async -> Bool {
+        await run(quitSessionsAlert(title, sessions)) == .alertFirstButtonReturn
+    }
+
+    /// The alert that `confirmQuitSessions` shows (also used by the debug render).
+    static func quitSessionsAlert(_ title: String, _ sessions: [CliSession]) -> NSAlert {
+        let a = NSAlert()
+        a.alertStyle = .warning
+        a.messageText = title
+        a.informativeText = "Work in progress in them stops, for example a running build. The conversations are kept: open one again with claude --continue in its folder."
+        // One line for each session; a long one is cut in the middle, so the folder and the app stay readable.
+        let lines = sessions.map { s -> NSTextField in
+            let l = NSTextField(labelWithString: s.line)
+            l.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
+            l.lineBreakMode = .byTruncatingMiddle
+            l.toolTip = s.line
+            l.translatesAutoresizingMaskIntoConstraints = false
+            l.widthAnchor.constraint(equalToConstant: 260).isActive = true
+            return l
+        }
+        let list = NSStackView(views: lines)
+        list.orientation = .vertical; list.alignment = .leading; list.spacing = 2
+        list.frame = NSRect(x: 0, y: 0, width: 260, height: list.fittingSize.height)
+        a.accessoryView = list
+        let quit = a.addButton(withTitle: "Quit and Switch")
+        quit.hasDestructiveAction = true
+        quit.keyEquivalent = ""
+        a.addButton(withTitle: "Cancel").keyEquivalent = "\r"
+        return a
     }
 
     /// The alert that `confirm` shows (also used by the debug render of the sync preview).

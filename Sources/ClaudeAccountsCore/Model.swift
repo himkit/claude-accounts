@@ -131,6 +131,45 @@ public struct CliLogin: Decodable, Equatable, Sendable {
     public let current: Bool
 }
 
+/// A claude session in a terminal or an editor (`claude-switch cli sessions`).
+public struct CliSession: Decodable, Equatable, Sendable {
+    public let pid: Int
+    /// Its folder, with ~ for the home folder; empty when unknown.
+    public let cwd: String
+    /// The app it runs in, for example "Terminal"; empty when unknown.
+    public let app: String
+
+    public init(pid: Int, cwd: String, app: String) { self.pid = pid; self.cwd = cwd; self.app = app }
+
+    /// One line of the list in the quit dialog: "~/code/web · iTerm2".
+    public var line: String {
+        [cwd.isEmpty ? "Unknown folder" : cwd, app].filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+
+    /// The command that opens the session's conversation again, in its folder.
+    public var resumeCommand: String {
+        guard !cwd.isEmpty else { return "claude --continue" }
+        let plain = cwd.range(of: #"^[A-Za-z0-9_./~+-]+$"#, options: .regularExpression) != nil
+        let path = plain ? cwd : cwd.hasPrefix("~/") ? "~/" + Self.quote(String(cwd.dropFirst(2))) : Self.quote(cwd)
+        return "cd \(path) && claude --continue"
+    }
+
+    static func quote(_ s: String) -> String { "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'" }
+
+    /// The commands to open quit sessions again: one for each folder.
+    public static func resumeCommands(_ sessions: [CliSession]) -> [String] {
+        var seen = Set<String>()
+        return sessions.map(\.resumeCommand).filter { seen.insert($0).inserted }
+    }
+}
+
+/// The result of `claude-switch cli quit-sessions`.
+public struct CliQuitResult: Decodable, Equatable, Sendable {
+    public let ok: Bool
+    public let quit: [CliSession]
+    public let stillRunning: [CliSession]
+}
+
 /// What the Claude Code sign-in data says about an account. Each field may be nil.
 public struct AccountDetails: Decodable, Equatable, Sendable {
     public let email: String?

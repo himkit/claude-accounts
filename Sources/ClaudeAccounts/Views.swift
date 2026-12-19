@@ -436,7 +436,8 @@ struct BannerView: View {
         }()
         HStack(alignment: .top, spacing: 8) {
             Image(systemName: icon).foregroundStyle(tint)
-            Text(text).font(.system(size: 11)).fixedSize(horizontal: false, vertical: true)
+            // Selectable: a banner can hold commands to copy (claude --continue after a CLI switch).
+            Text(text).font(.system(size: 11)).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
             Spacer(minLength: 4)
             Button(action: close) { Image(systemName: "xmark").font(.system(size: 9, weight: .bold)) }
                 .buttonStyle(Theme.QuietIconButtonStyle(hoverID: "banner-close")).foregroundStyle(.secondary)

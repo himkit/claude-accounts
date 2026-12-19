@@ -19,6 +19,8 @@ Commands:
   cli add [--force]           save the CLI login in use, then sign the CLI out on this Mac only
   cli save                    save the CLI login in use now (the app also does it every 5 minutes)
   cli forget <account>        delete the saved CLI login of an account
+  cli sessions                list the claude sessions in terminals (process, folder, app)
+  cli quit-sessions           ask every claude session in a terminal to quit (SIGTERM), wait up to 5 s
   recover                     finish or roll back a switch that stopped in the middle
   report [--app-setting k=v]  debug report as text, with no emails and no account IDs
   uninstall                   remove the app, the login item and the claude-switch link (keeps saved logins and backups)
@@ -502,18 +504,107 @@ def cli_live_creds():
     return creds if isinstance(creds, dict) else {}
 
 
+# The claude program: the native build (a file named claude, or under ~/.local/share/claude/versions/),
+# or the npm package run by node or bun. Matched on the program file, not on the whole command line,
+# so an editor or a shell whose arguments name claude does not count.
+CLI_PROGRAM = re.compile(r"(^|/)claude$|/\.local/share/claude/versions/")
+CLI_PACKAGE = re.compile(r"@anthropic-ai/claude-code/")
+
+
+def cli_sessions():
+    """The claude sessions in terminals and editors: [{pid, cwd, app}]. The copies of Claude Code inside
+    the desktop app do not count. A claude process started by another one is part of that session.
+    Test mode: $HOME/.cli-running; a JSON list there gives the sessions, any other content one session."""
+    if TEST:
+        path = os.path.join(HOME, ".cli-running")
+        if not os.path.exists(path):
+            return []
+        listed = read_json(path, None)
+        return listed if isinstance(listed, list) else [{"pid": 0, "cwd": "~/project", "app": "Terminal"}]
+    rows, progs = {}, {}
+    for line in subprocess.run(["ps", "-axo", "pid=,ppid=,args="], capture_output=True, text=True).stdout.splitlines():
+        parts = line.split(None, 2)
+        if len(parts) == 3 and parts[0].isdigit() and parts[1].isdigit():
+            rows[int(parts[0])] = (int(parts[1]), parts[2])
+    for line in subprocess.run(["ps", "-axo", "pid=,comm="], capture_output=True, text=True).stdout.splitlines():
+        parts = line.strip().split(None, 1)
+        if len(parts) == 2 and parts[0].isdigit():
+            progs[int(parts[0])] = parts[1]
+    def is_claude(pid):
+        prog, args = progs.get(pid, ""), rows[pid][1]
+        if prog.startswith(("/Applications/Claude.app/", APP + "/")):
+            return False
+        if CLI_PROGRAM.search(prog):
+            return True
+        return os.path.basename(prog) in ("node", "bun") and bool(CLI_PACKAGE.search(args.split(" -", 1)[0]))
+    def app_of(pid):
+        seen = set()
+        while pid in rows and pid not in seen and pid > 1:
+            seen.add(pid)
+            m = re.search(r"/([^/]+)\.app/", rows[pid][1])
+            if m:
+                return m.group(1)
+            pid = rows[pid][0]
+        return ""
+    pids = [p for p in rows if is_claude(p) and not (rows[p][0] in rows and is_claude(rows[p][0]))]
+    cwds = {}
+    if pids:
+        out = subprocess.run(["lsof", "-a", "-d", "cwd", "-Fn", "-p", ",".join(map(str, pids))],
+                             capture_output=True, text=True).stdout
+        pid = None
+        for line in out.splitlines():
+            if line.startswith("p"):
+                pid = int(line[1:])
+            elif line.startswith("n") and pid is not None:
+                cwds[pid] = line[1:]
+    home = os.path.expanduser("~")
+    def short(path):
+        return "~" + path[len(home):] if path == home or path.startswith(home + "/") else path
+    return [{"pid": p, "cwd": short(cwds.get(p, "")), "app": app_of(p)} for p in sorted(pids)]
+
+
 def cli_running():
     """True while claude runs in a terminal. The copies of Claude Code inside the desktop app do not count."""
+    return bool(cli_sessions())
+
+
+def cli_quit_sessions(wait=5.0):
+    """Ask every claude session in a terminal to quit (SIGTERM, never SIGKILL) and wait up to `wait` seconds.
+    A session keeps its conversation: `claude --continue` in its folder opens it again. Work in progress in
+    it stops. Test mode: sessions with "stuck": true do not quit."""
+    sessions = cli_sessions()
     if TEST:
-        return os.path.exists(os.path.join(HOME, ".cli-running"))
-    out = subprocess.run(["ps", "-axo", "comm=,args="], capture_output=True, text=True).stdout
-    for line in out.splitlines():
-        line = line.strip()
-        if line.startswith(("/Applications/Claude.app/", APP + "/")):
-            continue
-        if re.search(r"(^|/)claude(\s|$)|/\.local/share/claude/versions/|@anthropic-ai/claude-code/", line):
-            return True
-    return False
+        stuck = [s for s in sessions if s.get("stuck")]
+        path = os.path.join(HOME, ".cli-running")
+        if stuck:
+            write_json(path, stuck)
+        elif os.path.exists(path):
+            os.remove(path)
+        quit_ = [s for s in sessions if not s.get("stuck")]
+    else:
+        for s in sessions:
+            try:
+                os.kill(s["pid"], 15)
+            except ProcessLookupError:
+                pass
+        end = time.time() + wait
+        alive = sessions
+        while alive and time.time() < end:
+            time.sleep(0.2)
+            alive = [s for s in alive if pid_alive(s["pid"])]
+        stuck, quit_ = alive, [s for s in sessions if s not in alive]
+    log(f"cli quit-sessions: {len(quit_)} quit, {len(stuck)} still running")
+    return {"ok": not stuck, "quit": quit_, "stillRunning": stuck}
+
+
+def pid_alive(pid):
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
 
 
 def cli_logins():
@@ -1872,8 +1963,13 @@ def main(argv):
             out = cli_save()
         elif sub == "forget":
             out = cli_forget(resolve(rest[0] if rest else ""))
+        elif sub == "sessions":
+            out = {"sessions": cli_sessions()}
+        elif sub == "quit-sessions":
+            out = cli_quit_sessions()
         else:
-            raise Fail("Usage: cli switch <account> [--force] | cli add [--force] | cli save | cli forget <account>")
+            raise Fail("Usage: cli switch <account> [--force] | cli add [--force] | cli save | cli forget <account>"
+                       " | cli sessions | cli quit-sessions")
     elif cmd == "verify":
         out = verify(args[0] if args else "")
     elif cmd == "add":

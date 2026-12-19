@@ -47,6 +47,16 @@ struct ClaudeAccountsApp: App {
                 exit(0)
             }
         }
+        if let i = args.firstIndex(of: "--render-quit-sessions"), i + 1 < args.count {
+            let path = args[i + 1]
+            Task { @MainActor in
+                let demo = [CliSession(pid: 1, cwd: "~/code/billing-api", app: "Terminal"),
+                            CliSession(pid: 2, cwd: "~/code/web", app: "iTerm2"),
+                            CliSession(pid: 3, cwd: "~/code/claude-accounts", app: "Visual Studio Code")]
+                await renderAlert(Dialog.quitSessionsAlert("Quit 3 claude sessions, then switch the CLI to Sam?", demo), path, dark: dark)
+                exit(0)
+            }
+        }
         if let i = args.firstIndex(of: "--render-welcome"), i + 2 < args.count {
             let page = Int(args[i + 1]) ?? 0, path = args[i + 2]
             Task { @MainActor in

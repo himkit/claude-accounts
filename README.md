@@ -150,6 +150,8 @@ The install links one command, `claude-switch`. `<account>` is a full account ID
 | `cli switch <account> [--force]` | Make the `claude` CLI use the saved CLI login of the account |
 | `cli add [--force]` | Save the CLI login in use, then sign the CLI out on this Mac only |
 | `cli save` | Save the CLI login in use now (the app also does it every 5 minutes) |
+| `cli sessions` | List the `claude` sessions in terminals and editors: process, folder, app |
+| `cli quit-sessions` | Ask each of them to quit (SIGTERM) and wait up to 5 seconds; lists any that did not quit |
 | `cli forget <account>` | Delete the saved CLI login of an account |
 | `recover` | Finish or roll back a switch that stopped in the middle |
 | `report` | Debug report with no emails and no account IDs |
@@ -183,7 +185,7 @@ The `claude` command in a terminal has its own login, apart from the Claude desk
 >
 > - **Do not type `/logout` in claude.** It ends the login on the server, so the saved copy stops working too. To add an account, use **Add login → CLI login**.
 > - **Do not type `/login` with another account without the app.** The app saves the CLI login every 5 minutes. If claude renewed its token less than 5 minutes ago, `/login` overwrites the only working copy of the old account, and that account must sign in again later. Use **Add CLI login**, or run `claude-switch cli save` first.
-> - **Quit every `claude` session before a CLI switch.** An open session keeps its old token and can write it back over the new login. The app refuses to switch while `claude` runs. `claude-switch cli switch --force` skips that check; restart every open session right after, and expect the old account to need a new sign-in if a session renewed its token in between.
+> - **Quit every `claude` session before a CLI switch.** An open session keeps its old token and can write it back over the new login. When sessions are open, the app lists them (folder and app) and offers **Quit and Switch**: it asks each one to quit (SIGTERM, never a forced kill) and waits up to 5 seconds. Work in progress in them stops; the conversations stay, and `claude --continue` in a folder opens its conversation again (the app shows these commands after the switch). If a session does not quit, the CLI does not switch. `claude-switch cli switch --force` skips that check; restart every open session right after, and expect the old account to need a new sign-in if a session renewed its token in between.
 
 How a CLI switch works: the engine saves the login in use to the account it belongs to, then writes the tokens of the other account into "Claude Code-credentials" (other keys of that item, such as MCP sign-ins, stay), then sets `oauthAccount` in `~/.claude.json` (every other key stays). A journal covers the two writes: if the switch stops between them, `recover` writes both again.
 

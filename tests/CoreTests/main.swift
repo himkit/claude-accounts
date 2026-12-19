@@ -465,6 +465,19 @@ func main() async {
     check("CLI login text", same.account("cccc3333-0000-0000-0000-000000000000")?.cliLoginText == "No CLI login"
           && differs.account(B)!.cliLoginText.hasPrefix("CLI login saved"))
 
+
+    print("claude sessions in terminals")
+    let quitJSON = #"{"ok": false, "quit": [{"pid": 11, "cwd": "~/code/web", "app": "iTerm2"}], "stillRunning": [{"pid": 12, "cwd": "", "app": ""}]}"#
+    let q = try! JSONDecoder().decode(CliQuitResult.self, from: Data(quitJSON.utf8))
+    check("decodes the quit result", !q.ok && q.quit.first?.app == "iTerm2" && q.stillRunning.count == 1)
+    check("dialog line: folder · app", q.quit[0].line == "~/code/web · iTerm2" && q.stillRunning[0].line == "Unknown folder")
+    check("resume command for a plain folder", q.quit[0].resumeCommand == "cd ~/code/web && claude --continue")
+    check("resume command quotes spaces, keeps ~", CliSession(pid: 1, cwd: "~/My Code/it's", app: "").resumeCommand
+          == #"cd ~/'My Code/it'\''s' && claude --continue"#)
+    check("resume command with no folder", q.stillRunning[0].resumeCommand == "claude --continue")
+    check("one command for each folder", CliSession.resumeCommands([q.quit[0], q.quit[0], CliSession(pid: 3, cwd: "/tmp", app: "")])
+          == ["cd ~/code/web && claude --continue", "cd /tmp && claude --continue"])
+
     print("\n\(passed) passed, \(failed) failed")
     exit(failed == 0 ? 0 : 1)
 }
