@@ -105,6 +105,28 @@ CLAUDE_SWITCH_CRASH_AFTER=cli-started "$ENGINE" cli switch BBBBBBBB >/dev/null 2
 E recover >/dev/null
 check "crash before any change: recover changes nothing" '[ "$(file_acct)" = AAAAAAAA-1 ] && [ "$(live_rt)" = rt-a3 ]'
 
+echo "~/.claude.json that cannot be read"
+cp "$HOME/.claude.json" "$T/good.json"; cp "$FAKE_KEYCHAIN" "$T/good-kc.json"
+# unchanged <bad file>: the file and the Keychain are byte for byte as before, and no journal is left
+unchanged() { cmp -s "$1" "$HOME/.claude.json" && cmp -s "$T/good-kc.json" "$FAKE_KEYCHAIN" && [ ! -e "$CLAUDE_SWITCH_HOME/journal.json" ]; }
+head -c 40 "$T/good.json" > "$T/cut.json"; : > "$T/empty.json"; echo '["a list"]' > "$T/list.json"
+for bad in cut empty list; do
+  cp "$T/$bad.json" "$HOME/.claude.json"
+  check "$bad file: switch refused, nothing changed" '! E cli switch BBBBBBBB >/dev/null && grep -q "Cannot read ~/.claude.json" "$T/err" && unchanged "$T/$bad.json"'
+  check "$bad file: --force refused too" '! E cli switch BBBBBBBB --force >/dev/null && unchanged "$T/$bad.json"'
+  check "$bad file: add refused, nothing changed" '! E cli add >/dev/null && grep -q "Cannot read ~/.claude.json" "$T/err" && unchanged "$T/$bad.json"'
+  check "$bad file: status and tick still work" 'E status >/dev/null && E tick >/dev/null && unchanged "$T/$bad.json"'
+done
+cp "$T/good.json" "$HOME/.claude.json"
+CLAUDE_SWITCH_CRASH_AFTER=cli-keychain "$ENGINE" cli switch BBBBBBBB >/dev/null 2>&1
+cp "$T/cut.json" "$HOME/.claude.json"
+check "recover keeps a cut file and the journal" '! E recover >/dev/null && cmp -s "$T/cut.json" "$HOME/.claude.json" && [ -e "$CLAUDE_SWITCH_HOME/journal.json" ]'
+cp "$T/good.json" "$HOME/.claude.json"
+check "...and finishes when the file is good again" 'E recover | grep -q finished && [ "$(file_acct)" = BBBBBBBB-2 ] && grep -q numStartups "$HOME/.claude.json"'
+rm "$HOME/.claude.json"
+check "no file at all: switch makes one" 'E cli switch AAAAAAAA >/dev/null && [ "$(file_acct)" = AAAAAAAA-1 ]'
+cp "$T/good.json" "$HOME/.claude.json"
+
 echo "switch the desktop app and the CLI together"
 login_as AAAAAAAA-1 cookieA; E add >/dev/null; login_as BBBBBBBB-2 cookieB; E add >/dev/null; login_as AAAAAAAA-1 cookieA
 out="$(E switch BBBBBBBB)"

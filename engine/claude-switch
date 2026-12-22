@@ -486,7 +486,26 @@ def cli_user():
 
 
 def cli_config():
-    return read_json(CLI_JSON, {}) or {}
+    """~/.claude.json for reading only: {} when it cannot be read. Never write this back."""
+    cfg = read_json(CLI_JSON, {})
+    return cfg if isinstance(cfg, dict) else {}
+
+
+def cli_config_to_change():
+    """~/.claude.json for a change: {} only when there is no file. It also holds the projects and MCP
+    servers of claude, so a file that cannot be read stops the change; writing {} back would lose them."""
+    try:
+        with open(CLI_JSON) as f:
+            cfg = json.load(f)
+        if isinstance(cfg, dict):
+            return cfg
+        why = "not a JSON object"
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError) as e:
+        why = str(e)
+    raise Fail(f"Cannot read ~/.claude.json ({why}). The file was not changed. Try again in a moment. "
+               "If the message stays, the file is damaged: repair it first.")
 
 
 def cli_current():
@@ -638,7 +657,7 @@ def cli_save_live(mode):
 
 def cli_write_config(oauth_account):
     """Set (or, with None, remove) oauthAccount in ~/.claude.json. Every other key stays."""
-    cfg = cli_config()
+    cfg = cli_config_to_change()
     if oauth_account is None:
         cfg.pop("oauthAccount", None)
     else:
@@ -681,6 +700,7 @@ def cli_switch(target, force=False, resolved=False):
     if cli_current() == target and cli_live_creds().get("claudeAiOauth"):
         return {"ok": True, "account": target, "unchanged": True}
     with lock():
+        cli_config_to_change()  # stop before the first change when the file cannot be read
         log(f"cli switch to {target}{' (forced while claude runs)' if why else ''}")
         checkpoint("cli-started", op="cli-switch", target=target, source=cli_current())
         cli_save_live("switch")
@@ -701,6 +721,7 @@ def cli_add(force=False):
     if cli_running() and not force:
         raise Fail("claude runs in a terminal. Quit every claude session first.")
     with lock():
+        cli_config_to_change()  # stop before the first change when the file cannot be read
         saved = cli_save_live("switch")
         creds = cli_live_creds()
         if "claudeAiOauth" in creds:
