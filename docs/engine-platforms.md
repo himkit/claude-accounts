@@ -40,10 +40,17 @@ uninstall), plus the existing update test seams. `status` returns
   `/usr/lib/claude-desktop*`, AppImage paths `/usr/bin/claude-desktop`,
   `~/.local/bin/claude-desktop`); the fallback name is `claude-desktop`. It is never
   `shutil.which("claude")` (the Code CLI). `CLAUDE_SWITCH_CLAUDE_BIN` overrides it.
-  Windows uses `tasklist /FI "IMAGENAME eq Claude.exe" /NH` for the basename of `CLAUDE_BIN`.
+  Windows lists the processes named like `CLAUDE_BIN` with the Toolhelp API and tells them apart
+  by full path (`windows_process_kind`), because the Claude Code CLI is `claude.exe` too. The
+  desktop app is in the folder of `CLAUDE_BIN`, in `AnthropicClaude` or in `WindowsApps\Claude_*`.
 - **Quit:** macOS `osascript ... tell application id "com.anthropic.claudefordesktop" to
   quit`; Linux SIGTERM to the matching desktop PIDs, wait up to `QUIT_WAIT`, then SIGKILL;
-  Windows `taskkill /IM Claude.exe` (WM_CLOSE), wait, then `taskkill /F /IM Claude.exe`.
+  Windows `taskkill /PID` for the desktop processes only (WM_CLOSE), wait, then `taskkill /F /PID`.
+  A `claude.exe` in a folder that is neither the desktop app nor a known CLI install stops the
+  command before any change, with its path in the message.
+- **CLI logins:** `cli ...`, `switch --cli` and the CLI fields of `status` work only on macOS
+  (Keychain). Elsewhere `CLI_SUPPORTED` is false: `cli` commands fail with a clear message, and
+  `status` returns `cliCurrent: ""` and `cliRunning: false`.
 - **Open:** `claude://` URL scheme everywhere: macOS `open`, Linux `xdg-open`, Windows
   `os.startfile`. On POSIX the launcher is spawned with `stdin/stdout/stderr=DEVNULL`,
   `start_new_session=True`, `close_fds=True` and without waiting, so the launched Claude
@@ -162,7 +169,7 @@ detection, macOS openssl decryption, and `load_login` refusing an unparseable co
 
 Assumed until CI runs `tests/engine_platform_test.py` on Linux and Windows (not runnable
 on this Mac):
-- Windows: `msvcrt` lock semantics against a second process, `tasklist`/`taskkill`/
+- Windows: `msvcrt` lock semantics against a second process, the Toolhelp process list, `taskkill`/
   `os.startfile`, file-version ctypes, DPAPI `CryptUnprotectData` against a real Claude
   `Local State`, `%APPDATA%`/`%LOCALAPPDATA%` paths, SQLite `file:///C:/...` URIs, long
   paths, read-only/locked file retries (the recover failure test uses a real locked file

@@ -34,7 +34,7 @@ claude CLI logins: never type /logout in claude. It ends the login on the server
 stops working too. To add an account, use `cli add`, then /login. Quit every claude session before a
 CLI switch: an open session can write its old token back. --force skips that check at your own risk.
 """
-import collections, contextlib, datetime, functools, glob, hashlib, json, os, platform, plistlib, re, shutil, sqlite3, stat, subprocess, sys, tempfile, time
+import collections, contextlib, datetime, functools, glob, hashlib, json, ntpath, os, platform, plistlib, re, shutil, sqlite3, stat, subprocess, sys, tempfile, time
 
 if os.name != "nt":
     import fcntl, pwd
@@ -777,14 +777,98 @@ def _windows_claude_image():
     return name if name.lower().endswith(".exe") else name + ".exe"
 
 
-def _windows_claude_running():
-    image = _windows_claude_image()
+# Folders of the Claude Code CLI on Windows: the native installer, npm, the old local install, WinGet.
+WINDOWS_CLI_MARKERS = ("\\.local\\bin\\", "\\.local\\share\\claude\\", "\\node_modules\\@anthropic-ai\\",
+                       "\\.claude\\local\\", "\\winget\\packages\\anthropic.claudecode", "\\winget\\links\\")
+
+
+def windows_process_kind(exe, configured, app):
+    """What a claude.exe process is, from its full path: "desktop", "cli" (also the Claude Code copies that
+    the desktop app keeps in its data folder `app`) or "unknown". The desktop app and the CLI are both
+    named claude.exe, so the name alone never decides. Pure, so every platform can test it."""
+    if not exe:
+        return "unknown"
+    norm = lambda p: ntpath.normcase(ntpath.normpath(p))
+    path = norm(exe)
+    if path.startswith(norm(app) + "\\"):
+        return "cli"
+    folder = norm(ntpath.dirname(configured)) if ntpath.dirname(configured) else ""
+    if folder and path.startswith(folder + "\\"):  # also the app-<version> folders below it
+        return "desktop"
+    if any(m in path for m in WINDOWS_CLI_MARKERS):
+        return "cli"
+    if "\\anthropicclaude\\" in path or "\\windowsapps\\claude_" in path:
+        return "desktop"
+    return "unknown"
+
+
+def _windows_processes(image):
+    """[(pid, full path)] of the processes named `image`; the path is "" when Windows does not tell it."""
+    import ctypes
+    from ctypes import wintypes
+
+    class Entry(ctypes.Structure):  # PROCESSENTRY32W
+        _fields_ = [("dwSize", wintypes.DWORD), ("cntUsage", wintypes.DWORD), ("th32ProcessID", wintypes.DWORD),
+                    ("th32DefaultHeapID", ctypes.c_size_t), ("th32ModuleID", wintypes.DWORD),
+                    ("cntThreads", wintypes.DWORD), ("th32ParentProcessID", wintypes.DWORD),
+                    ("pcPriClassBase", wintypes.LONG), ("dwFlags", wintypes.DWORD),
+                    ("szExeFile", wintypes.WCHAR * 260)]
+
+    k = ctypes.WinDLL("kernel32", use_last_error=True)
+    k.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+    k.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+    k.Process32FirstW.argtypes = k.Process32NextW.argtypes = [wintypes.HANDLE, ctypes.POINTER(Entry)]
+    k.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    k.OpenProcess.restype = wintypes.HANDLE
+    k.QueryFullProcessImageNameW.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR,
+                                             ctypes.POINTER(wintypes.DWORD)]
+    k.CloseHandle.argtypes = [wintypes.HANDLE]
+
+    def path_of(pid):
+        h = k.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not h:  # 87 = ERROR_INVALID_PARAMETER: the process has ended since the snapshot
+            return None if ctypes.get_last_error() == 87 else ""
+        try:
+            buf, size = ctypes.create_unicode_buffer(32768), wintypes.DWORD(32768)
+            return buf.value if k.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(size)) else ""
+        finally:
+            k.CloseHandle(h)
+
+    snap = k.CreateToolhelp32Snapshot(0x2, 0)  # TH32CS_SNAPPROCESS
+    if snap is None or snap == ctypes.c_void_p(-1).value:
+        raise Fail("Cannot list the running programs. Nothing was changed.")
     try:
-        r = subprocess.run(["tasklist", "/FI", f"IMAGENAME eq {image}", "/NH"], capture_output=True, text=True,
-                           encoding="utf-8", errors="replace", timeout=20)
-    except (OSError, subprocess.TimeoutExpired):
-        return False
-    return image.lower() in (r.stdout or "").lower()
+        out, entry = [], Entry()
+        entry.dwSize = ctypes.sizeof(Entry)
+        more = k.Process32FirstW(snap, ctypes.byref(entry))
+        while more:
+            if entry.szExeFile.lower() == image.lower():
+                path = path_of(entry.th32ProcessID)
+                if path is not None:
+                    out.append((entry.th32ProcessID, path))
+            more = k.Process32NextW(snap, ctypes.byref(entry))
+        return out
+    finally:
+        k.CloseHandle(snap)
+
+
+def _windows_claude_processes(kind):
+    return [(pid, exe) for pid, exe in _windows_processes(_windows_claude_image())
+            if windows_process_kind(exe, CLAUDE_BIN, APP) == kind]
+
+
+def _windows_claude_running():
+    return bool(_windows_claude_processes("desktop"))
+
+
+def _windows_refuse_unknown():
+    """Stop when a claude.exe runs that is neither the known desktop app nor the CLI: quitting it could end
+    the user's work, and changing files while it runs is not safe if it is the desktop app."""
+    unknown = _windows_claude_processes("unknown")
+    if unknown:
+        where = ", ".join(sorted({exe or f"process {pid}" for pid, exe in unknown}))
+        raise Fail(f"A claude.exe that this app does not know is running: {where}. Quit it, then try again. "
+                   "Nothing was changed.")
 
 
 def claude_running():
@@ -837,14 +921,18 @@ def _quit_linux():
 
 
 def _quit_windows():
-    image = _windows_claude_image()
-    subprocess.run(["taskkill", "/IM", image], capture_output=True)
+    def kill(*flags):  # by process ID: the CLI has the same image name and must keep running
+        pids = [a for pid, _ in _windows_claude_processes("desktop") for a in ("/PID", str(pid))]
+        if pids:
+            subprocess.run(["taskkill", *flags, *pids], capture_output=True)
+
+    kill()
     for _ in range(QUIT_WAIT * 2):
         if not claude_running():
             time.sleep(1)
             return
         time.sleep(0.5)
-    subprocess.run(["taskkill", "/F", "/IM", image], capture_output=True)
+    kill("/F")
     for _ in range(40):
         if not claude_running():
             return
@@ -855,7 +943,11 @@ def _quit_windows():
 def quit_claude():
     if TEST and os.environ.get("CLAUDE_SWITCH_QUIT_FAIL"):
         raise Fail("Claude did not quit (test).")
-    if TEST or not claude_running():
+    if TEST:
+        return
+    if IS_WIN:
+        _windows_refuse_unknown()
+    if not claude_running():
         return
     if IS_MAC:
         _quit_macos()

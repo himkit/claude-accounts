@@ -701,6 +701,122 @@ def test_linux_process_matcher():
         cleanup(tmp)
 
 
+def test_windows_process_kind():
+    heading("Windows: claude.exe is the desktop app or the CLI by its folder, never by its name")
+    tmp = tempfile.mkdtemp(prefix="engine-platform-")
+    try:
+        kind = load_engine(make_env(tmp), "engine_win_kind").windows_process_kind
+        app = "C:\\Users\\u\\AppData\\Roaming\\Claude"
+        desktop = "C:\\Users\\u\\AppData\\Local\\AnthropicClaude\\claude.exe"
+        for want, exe in [
+            ("desktop", desktop),
+            ("desktop", "c:\\users\\U\\appdata\\local\\anthropicclaude\\app-1.2.3\\Claude.exe"),
+            ("desktop", "C:\\Program Files\\WindowsApps\\Claude_1.2.3.0_x64__abc\\app\\Claude.exe"),
+            ("cli", "C:\\Users\\u\\.local\\bin\\claude.exe"),
+            ("cli", "C:\\Users\\u\\.local\\share\\claude\\versions\\2.1.0\\claude.exe"),
+            ("cli", "C:\\Users\\u\\AppData\\Roaming\\npm\\node_modules\\@anthropic-ai\\claude-code\\bin\\claude.exe"),
+            ("cli", "C:\\Users\\u\\AppData\\Local\\Microsoft\\WinGet\\Packages\\Anthropic.ClaudeCode_x\\claude.exe"),
+            ("cli", app + "\\claude-code\\2.1.0\\claude.exe"),
+            ("unknown", "D:\\tools\\claude.exe"),
+            ("unknown", ""),
+        ]:
+            check(f"{want}: {exe or '(no path)'}", kind(exe, desktop, app) == want, kind(exe, desktop, app))
+        check("a configured desktop folder wins", kind("D:\\Claude\\claude.exe", "D:\\Claude\\claude.exe", app) == "desktop")
+    finally:
+        cleanup(tmp)
+
+
+def test_windows_quit_keeps_cli():
+    heading("Windows: quitting the desktop app keeps the CLI running")
+    if os.name != "nt":
+        print("  skip: needs Windows processes")
+        return
+    tmp = tempfile.mkdtemp(prefix="engine-platform-")
+    procs = []
+    try:
+        ping = os.path.join(os.environ["SYSTEMROOT"], "System32", "PING.EXE")
+
+        def start(*folder):
+            exe = os.path.join(tmp, *folder, "claude.exe")
+            os.makedirs(os.path.dirname(exe), exist_ok=True)
+            shutil.copyfile(ping, exe)
+            p = subprocess.Popen([exe, "-n", "120", "127.0.0.1"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            procs.append(p)
+            return p
+
+        env = make_env(tmp, CLAUDE_SWITCH_TEST=None,
+                       CLAUDE_SWITCH_CLAUDE_BIN=os.path.join(tmp, "AnthropicClaude", "claude.exe"))
+        mod = load_engine(env, "engine_win_quit")
+        mod.QUIT_WAIT = 1  # the stand-in has no window, so only the forced second step ends it
+        cli = start(".local", "bin")
+        time.sleep(1)
+        check("the stand-ins run", cli.poll() is None, str(cli.poll()))
+        check("only the CLI runs: the desktop app is not running", mod.claude_running() is False)
+        desktop = start("AnthropicClaude")
+        time.sleep(1)
+        check("the desktop app is running", mod.claude_running() is True)
+        mod.quit_claude()
+        check("quit ends the desktop app", desktop.poll() is not None)
+        check("...and the CLI still runs", cli.poll() is None)
+        other, desktop = start("tools"), start("AnthropicClaude")
+        time.sleep(1)
+        try:
+            mod.quit_claude()
+            err = ""
+        except mod.Fail as e:
+            err = str(e)
+        check("an unknown claude.exe stops the quit and is named", "tools" in err, err)
+        check("...and nothing was quit", all(p.poll() is None for p in (cli, desktop, other)))
+    finally:
+        for p in procs:
+            if p.poll() is None:
+                p.kill()
+            p.wait()
+        cleanup(tmp)
+
+
+def test_cli_logins_off_mac():
+    heading("claude CLI logins are off where they are not supported, and nothing else breaks")
+    tmp = tempfile.mkdtemp(prefix="engine-platform-")
+    try:
+        env = make_env(tmp)
+        app = env["CLAUDE_APP_DIR"]
+        a, b = "AAAAAAAA-1111-0000-0000-000000000000", "BBBBBBBB-2222-0000-0000-000000000000"
+        config = os.path.join(env["HOME"], ".claude.json")
+        with open(config, "w", encoding="utf-8") as f:
+            json.dump({"oauthAccount": {"accountUuid": a}, "projects": {}}, f)
+        before = open(config, "rb").read()
+        login_as(app, a)
+        os.makedirs(os.path.join(app, "claude-code-sessions", a, "org"))
+        mod = load_engine(env, "engine_no_cli")
+        check("supported only on macOS", mod.CLI_SUPPORTED is (sys.platform == "darwin"))
+        mod.CLI_SUPPORTED = False
+        st = mod.status()
+        check("status has empty CLI fields", st["cliCurrent"] == "" and st["cliRunning"] is False
+              and not any(x["cli"]["current"] or x["cli"]["saved"] for x in st["accounts"]))
+        mod.tick()
+        for args in (["cli", "switch", a], ["cli", "add"], ["cli", "save"], ["cli", "sessions"], ["cli", "quit-sessions"]):
+            try:
+                mod.main(["claude-switch", *args])
+                err = ""
+            except mod.Fail as e:
+                err = str(e)
+            check(f"{' '.join(args[:2])} says it is not supported", "only on macOS" in err, err)
+        mod.add()
+        login_as(app, b)
+        mod.add()
+        out = mod.switch(a, cli=True)
+        check("switch --cli: the desktop switches, the CLI is kept with a message",
+              out.get("cli") == "kept" and "only on macOS" in out.get("cliMessage", "")
+              and config_of(app)["lastKnownAccountUuid"] == a, str(out))
+        s = mod.settings(); s["cliOnSwitch"] = True; mod.save_settings(s)
+        check("the cliOnSwitch setting is ignored", "cli" not in mod.switch(b))
+        check("remove works", mod.remove(a).get("ok") is True)
+        check("~/.claude.json was never written", open(config, "rb").read() == before)
+    finally:
+        cleanup(tmp)
+
+
 def test_open_claude_detached():
     heading("open_claude detaches stdio (a launcher that prints and sleeps must not block the engine)")
     if os.name == "nt":
@@ -833,6 +949,9 @@ def main():
     test_recover_failure()
     test_ghost_profiles()
     test_linux_process_matcher()
+    test_windows_process_kind()
+    test_windows_quit_keeps_cli()
+    test_cli_logins_off_mac()
     test_open_claude_detached()
     test_end_journal()
     test_decryption()

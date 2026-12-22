@@ -59,7 +59,7 @@ fn engine_file_name() -> &'static str {
     }
 }
 
-/// The `PATH` the engine runs with. The engine calls `taskkill`, `tasklist`, `curl.exe`, ...
+/// The `PATH` the engine runs with. The engine calls `taskkill`, `curl.exe`, ...
 /// and must find the system tools even when the app was started from a minimal environment.
 pub fn pinned_path() -> OsString {
     if cfg!(windows) {
