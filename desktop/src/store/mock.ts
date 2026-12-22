@@ -8,6 +8,7 @@
 // `?theme=light|dark` is read by main.tsx and forces the color scheme.
 
 import { create } from "zustand";
+import { orderAfterMove } from "~/core/logic";
 import { liveUsageReason, relative, resetTime, usageBarLabel } from "~/core/format";
 import type { Account, CachedUsage, LiveRowState, Status, SyncResult, UsageBar } from "~/core/types";
 import type { AppStore, ConfirmText, UseAppStore } from "./contract";
@@ -181,7 +182,7 @@ function liveRow(id: string, cache: Record<string, CachedUsage>, liveOn: boolean
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const init = initialDemo();
 
-export const useAppStore: UseAppStore = create<AppStore>()((set, get) => ({
+const store = create<AppStore>()((set, get) => ({
   status: init.status,
   busy: init.busy,
   banner: null,
@@ -257,6 +258,7 @@ export const useAppStore: UseAppStore = create<AppStore>()((set, get) => ({
   refreshLiveUsage: async () => {},
   tick: async () => {},
   perform: async (label) => { set({ busy: label, banner: null }); await wait(600); set({ busy: null }); return {}; },
+  dismissBanner: () => set({ banner: null }),
   setShowHidden: (v) => set({ showHidden: v }),
   setUsageWarning: (on) => set({ usageWarningOn: on }),
   setLaunchAtLogin: async (on) => { set({ launchAtLogin: on }); },
@@ -324,12 +326,8 @@ export const useAppStore: UseAppStore = create<AppStore>()((set, get) => ({
     return { status: { ...s.status, settings: { ...s.status.settings, pinned } } };
   }),
   reorder: async (ids, to) => set((s) => {
-    if (!s.status || ids.length === 0) return s;
-    const moving = ids[0];
-    const rest = s.status.accounts.map((a) => a.id).filter((id) => id !== moving);
-    const order = [...rest.slice(0, to), moving, ...rest.slice(to)];
-    const byId = new Map(s.status.accounts.map((a) => [a.id, a]));
-    return { status: { ...s.status, accounts: order.map((id) => byId.get(id)!).filter(Boolean), settings: { ...s.status.settings, order } } };
+    if (!s.status) return s;
+    return { status: { ...s.status, settings: { ...s.status.settings, order: orderAfterMove(s.status, ids, to) } } };
   }),
   set: async (key, value) => set((s) => (s.status ? { status: { ...s.status, settings: { ...s.status.settings, [key]: value } } } : s)),
   setNumber: async (key, value) => set((s) => (s.status ? { status: { ...s.status, settings: { ...s.status.settings, [key]: value } } } : s)),
@@ -345,3 +343,17 @@ export const useAppStore: UseAppStore = create<AppStore>()((set, get) => ({
   },
   openLog: async () => {},
 }));
+
+// A zustand update copies the getters above as plain values, so derive the lists again after each change.
+store.subscribe((s, old) => {
+  if (s.status === old.status && s.showHidden === old.showHidden) return;
+  const st = s.status;
+  store.setState({
+    accounts: st ? panelOrder(st, true) : [],
+    visibleAccounts: st ? panelOrder(st, s.showHidden) : [],
+    hiddenCount: st?.settings.hidden.length ?? 0,
+    current: st?.accounts.find((a) => a.id === st.current) ?? null,
+  });
+});
+
+export const useAppStore: UseAppStore = store;

@@ -431,6 +431,10 @@ export function createAppStore(deps: AppStoreDeps): StateCreator<AppStore, [], [
         return engineJson(r.output);
       },
 
+      dismissBanner(): void {
+        update({ banner: null });
+      },
+
       setShowHidden(v: boolean): void {
         update({ showHidden: v });
       },

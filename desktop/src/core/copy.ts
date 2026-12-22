@@ -133,7 +133,7 @@ export function uninstallConfirm(platform: Platform, paths?: { base: string; bac
   const base = paths?.base ?? (platform === "linux" ? "~/.local/share/claude-account-switcher" : "%APPDATA%\\Claude Account Switcher");
   const backups = paths?.backups ?? "~/Backups/claude-sessions";
   const how = platform === "windows"
-    ? "To remove the app itself, use Settings → Apps → Installed apps. On Linux, use your package manager."
+    ? "To remove the app itself, use Settings → Apps → Installed apps."
     : "To remove the app itself, use your package manager.";
   return {
     title: "Uninstall Claude Accounts?",

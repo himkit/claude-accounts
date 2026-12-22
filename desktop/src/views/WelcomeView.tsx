@@ -97,7 +97,7 @@ export function WelcomeView({ onDone }: { onDone: () => void }) {
               </div>
               <button
                 type="button"
-                onClick={() => void s.addAccount()}
+                onClick={() => ui.openDialog({ kind: "add" })}
                 className="mt-3 flex items-center gap-1.5 rounded-md border border-line bg-surface px-2.5 py-1 text-[12px] text-ink hover:bg-wash"
               >
                 <UserPlus size={14} /> Add account…

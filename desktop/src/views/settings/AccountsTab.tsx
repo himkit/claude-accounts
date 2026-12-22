@@ -10,6 +10,7 @@ import {
   shortTitle,
   switchedText,
 } from "~/core/format";
+import { moveTarget } from "~/core/logic";
 import type { Account } from "~/core/types";
 import { Avatar } from "~/components/Avatar";
 import { RowMenu } from "~/components/RowMenu";
@@ -52,14 +53,12 @@ function MiniSwitch({
 export function AccountsTab() {
   const s = useAppStore();
   const ui = useUiStore();
-  const rows = s.visibleAccounts;
+  const rows = s.accounts; // hidden accounts too: Show turns them on again here
   const busy = s.busy !== null;
 
   const move = (a: Account, dir: -1 | 1) => {
-    const ids = rows.map((r) => r.id);
-    const to = ids.indexOf(a.id) + dir;
-    if (to < 0 || to >= ids.length) return;
-    void s.reorder([a.id], to);
+    const to = moveTarget(rows.map((r) => r.id), a.id, dir);
+    if (to !== null) void s.reorder([a.id], to);
   };
 
   if (rows.length === 0) {
@@ -126,7 +125,7 @@ export function AccountsTab() {
                   <MiniSwitch
                     label={`Show: ${shortTitle(a)}`}
                     checked={!a.hidden}
-                    disabled={busy}
+                    disabled={busy || (a.current && !a.hidden)}
                     onChange={(v) => void s.setHidden(a, !v)}
                   />
                 </td>

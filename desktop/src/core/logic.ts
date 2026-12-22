@@ -59,6 +59,14 @@ export function panelOrder(s: Status, showHidden: boolean): Account[] {
   return keyed.map((k) => k.a);
 }
 
+/** The `index` that moves `id` one row up (-1) or down (1) with `orderAfterMove`, or null at the end of the list.
+ * An index is a gap between rows, as in a drag: one row down is the gap after the next row. */
+export function moveTarget(ids: string[], id: string, dir: -1 | 1): number | null {
+  const i = ids.indexOf(id);
+  if (i < 0 || i + dir < 0 || i + dir >= ids.length) return null;
+  return dir === 1 ? i + 2 : i - 1;
+}
+
 /** The full saved order after a drag in Settings: `ids` move to `index` of the panel order with hidden accounts shown. */
 export function orderAfterMove(s: Status, ids: string[], index: number): string[] {
   const all = panelOrder(s, true).map((a) => a.id);

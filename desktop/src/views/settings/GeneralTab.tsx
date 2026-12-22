@@ -1,5 +1,16 @@
 import { useAppStore } from "~/store";
 import { Toggle } from "~/components/controls";
+import { SHORTCUT_ACCELERATORS } from "~/core/shortcuts";
+import type { ShortcutKey } from "~/core/types";
+
+/** The keys of a shortcut as they are registered, for example Ctrl Alt Shift C. */
+function Keys({ of }: { of: ShortcutKey }) {
+  return SHORTCUT_ACCELERATORS[of].split("+").map((k) => (
+    <span key={k}>
+      <kbd>{k}</kbd>{" "}
+    </span>
+  ));
+}
 
 /** General tab: launch at login, tray, shortcuts, usage warning, live usage. */
 export function GeneralTab() {
@@ -11,7 +22,7 @@ export function GeneralTab() {
     <div className="max-w-[560px]">
       <Toggle
         label="Open at login"
-        help="Keep Claude Accounts in the menu bar after a restart."
+        help="Start Claude Accounts when you sign in to your computer."
         checked={s.launchAtLogin}
         onChange={(v) => void s.setLaunchAtLogin(v)}
       />
@@ -28,7 +39,7 @@ export function GeneralTab() {
         <div className="mt-1.5 space-y-1.5">
           <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
             <span className="text-[12px] text-secondary">
-              Show window <kbd>Ctrl</kbd> <kbd>Opt</kbd> <kbd>⌘</kbd> <kbd>C</kbd>
+              Show window <Keys of="openPanel" />
             </span>
             <Toggle
               label="Show window shortcut"
@@ -38,7 +49,7 @@ export function GeneralTab() {
           </div>
           <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
             <span className="text-[12px] text-secondary">
-              Next account <kbd>Ctrl</kbd> <kbd>Opt</kbd> <kbd>⌘</kbd> <kbd>N</kbd>
+              Next account <Keys of="nextAccount" />
             </span>
             <Toggle
               label="Next account shortcut"
@@ -51,7 +62,7 @@ export function GeneralTab() {
       <div className="my-1 border-t border-line" />
       <Toggle
         label="Warn me at 90% of the 5-hour limit"
-        help="A notification names the account with the most free capacity, with a Switch button."
+        help="A notification names the account with the most free capacity."
         checked={s.usageWarningOn}
         onChange={(v) => s.setUsageWarning(v)}
       />

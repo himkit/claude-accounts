@@ -84,6 +84,8 @@ export interface AppStore {
   refreshLiveUsage(opts?: { panelOpened?: boolean; force?: boolean }): Promise<void>;
   tick(): Promise<void>;
   perform(label: string, args: string[]): Promise<Record<string, unknown> | null>;
+  /** Close the current banner. */
+  dismissBanner(): void;
   setShowHidden(v: boolean): void;
   setUsageWarning(on: boolean): void;
   setLaunchAtLogin(on: boolean): Promise<void>;

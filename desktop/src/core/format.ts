@@ -181,6 +181,8 @@ export function liveUsageReason(error: string): string {
       return "This account has no saved login.";
     case "decrypt":
       return "The saved login could not be read.";
+    case "decrypt-app-bound":
+      return "Windows protects this login so that only Claude can read it. Live usage is not available for it.";
     case "not-json":
       return "claude.ai sent an unexpected answer.";
     case "http-401":

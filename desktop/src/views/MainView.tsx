@@ -58,7 +58,12 @@ function AccountRow({ a, disabled }: { a: Account; disabled: boolean }) {
       label: a.owned ? "Not mine" : "Mark as mine",
       onSelect: () => void s.setOwned(a, !a.owned),
     },
-    { label: "Hide", onSelect: () => void s.setHidden(a, true) },
+    {
+      label: a.hidden ? "Show in list" : "Hide",
+      disabled: a.current && !a.hidden,
+      disabledReason: "The current account always shows.",
+      onSelect: () => void s.setHidden(a, !a.hidden),
+    },
     { label: "Rename", onSelect: () => ui.openDialog({ kind: "rename", id: a.id }) },
     {
       label: "Forget login",
@@ -294,7 +299,7 @@ export function MainView() {
 
       <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
         <div className="mx-auto w-full max-w-[720px] space-y-3">
-          {s.banner && <BannerView banner={s.banner} />}
+          {s.banner && <BannerView banner={s.banner} onDismiss={() => s.dismissBanner()} />}
           {guard && <BannerView banner={guard} />}
           {s.wrongAccountHint && <BannerView banner={{ kind: "warning", text: s.wrongAccountHint }} />}
 

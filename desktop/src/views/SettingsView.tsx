@@ -2,6 +2,7 @@ import { ArrowLeft } from "lucide-react";
 import { useAppStore } from "~/store";
 import { useUiStore } from "~/store/ui";
 import type { SettingsTab } from "~/core/types";
+import { BannerView } from "~/components/Banner";
 import { AboutTab } from "./settings/AboutTab";
 import { AccountsTab } from "./settings/AccountsTab";
 import { AdvancedTab } from "./settings/AdvancedTab";
@@ -69,6 +70,16 @@ export function SettingsView() {
           </ul>
         </nav>
         <div className="min-w-0 flex-1 overflow-y-auto overflow-x-hidden px-4 py-4" role="tabpanel">
+          {s.busy && (
+            <p className="mb-3 text-[12px] text-secondary" role="status">
+              {s.busy}
+            </p>
+          )}
+          {s.banner && (
+            <div className="mb-3 max-w-[560px]">
+              <BannerView banner={s.banner} onDismiss={() => s.dismissBanner()} />
+            </div>
+          )}
           {tab === "general" && <GeneralTab />}
           {tab === "accounts" && <AccountsTab />}
           {tab === "sync" && <SyncTab />}

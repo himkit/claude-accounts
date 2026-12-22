@@ -53,6 +53,7 @@ import {
   menuBarTitle,
   newlyPaused,
   nextAccount,
+  moveTarget,
   orderAfterMove,
   ownedAccounts,
   panelOrder,
@@ -440,6 +441,16 @@ describe("Account order", () => {
   });
   it("drag to the same place keeps the order", () => {
     expect(orderAfterMove(s, [B], 1)).toEqual([A, B, C]);
+  });
+  it("the up and down buttons move one row, and stop at the ends", () => {
+    const ids = [A, B, C];
+    expect(orderAfterMove(s, [A], moveTarget(ids, A, 1)!)).toEqual([B, A, C]);
+    expect(orderAfterMove(s, [B], moveTarget(ids, B, 1)!)).toEqual([A, C, B]);
+    expect(orderAfterMove(s, [C], moveTarget(ids, C, -1)!)).toEqual([A, C, B]);
+    expect(orderAfterMove(s, [B], moveTarget(ids, B, -1)!)).toEqual([B, A, C]);
+    expect(moveTarget(ids, A, -1)).toBeNull();
+    expect(moveTarget(ids, C, 1)).toBeNull();
+    expect(moveTarget(ids, "dddd4444", 1)).toBeNull();
   });
   it("drag of an unknown id changes nothing", () => {
     expect(orderAfterMove(s, ["dddd4444"], 0)).toEqual([A, B, C]);

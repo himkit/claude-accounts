@@ -195,6 +195,13 @@ describe("perform, busy and banners", () => {
     expect(s(h).status?.current).toBe(A);
   });
 
+  it("dismissBanner closes the banner", () => {
+    const h = harness();
+    h.store.setState({ banner: { kind: "error", text: "old" } });
+    s(h).dismissBanner();
+    expect(s(h).banner).toBeNull();
+  });
+
   it("sets an error banner on failure and returns null", async () => {
     const h = harness();
     h.responses.set("add", { ok: false, output: "Claude did not quit." });
