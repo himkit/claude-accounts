@@ -107,7 +107,7 @@ curl -fsSL https://github.com/himkit/claude-accounts/releases/latest/download/in
 To read the script first, open [install-release.sh](scripts/install-release.sh). The install script:
 
 1. Downloads the latest release from the public GitHub API and checks its sha256.
-2. Installs the app to `~/Applications`.
+2. Installs the app to `~/Applications`. To replace a copy in another folder, set `CLAUDE_ACCOUNTS_DEST`, for example `curl … | CLAUDE_ACCOUNTS_DEST="/Applications/Claude Accounts.app" bash`.
 3. Removes the quarantine flag from the app.
 4. Links `claude-switch` into `~/.local/bin`.
 5. Adds the login item and opens the app.
@@ -141,7 +141,7 @@ before the first start.
 - **No network, except updates and, if you turn it on, live usage.** The app connects only to the public GitHub API, at launch and at most once a day, to check for a new release. It sends no account data.
 - **Delete a login.** `claude-switch forget <account>` deletes the saved login of one account. Settings → Accounts → Remove removes the whole account.
 
-**Updates:** the app checks GitHub Releases at launch, then at most once a day (and when you click **Check now** in Settings). When a new version exists, the panel shows **Update**. With Homebrew: `brew upgrade --cask himkit/tap/claude-accounts`. The Update button in the panel installs to `~/Applications`, so if you installed with Homebrew, use brew.
+**Updates:** the app checks GitHub Releases at launch, then at most once a day (and when you click **Check now** in Settings). When a new version exists, the panel shows **Update**. **Update** replaces the copy of the app that is running, in `/Applications` or in `~/Applications`, so it also works for an app installed with Homebrew, and the `claude-switch` link of Homebrew stays valid. The old app stays in place until the new one is downloaded and checked. If that copy cannot be replaced (for example, you have no write permission for its folder), the update goes to `~/Applications` and the other copy stays; `install.log` in `~/Library/Application Support/Claude Account Switcher/update` says so. You can also update with Homebrew: `brew upgrade --cask himkit/tap/claude-accounts`.
 
 **Uninstall:** Settings → About → Uninstall, or `claude-switch uninstall`.
 

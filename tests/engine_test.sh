@@ -404,6 +404,25 @@ check "API fails: update-install uses the github.com link" 'E update-install v1.
 check "API and github.com fail: error names the API problem" '! E update-install v1.5.0 >/dev/null && grep -q "Cannot download" "$T/err"'
 check "unreachable API is an error, not a crash" 'CLAUDE_ACCOUNTS_API=https://127.0.0.1:9 E update-check 1.0.0 | grep -q "\"error\""'
 
+echo "update-install gives the installer the app copy to replace"
+# Not in test mode, so the engine starts the installer. This one only records what it gets.
+cat > "$T/dl/install-release.sh" <<'SH'
+printf '%s\n' "args=$*" "dest=${CLAUDE_ACCOUNTS_DEST-none}" > "$SEEN.new"; mv "$SEEN.new" "$SEEN"
+SH
+export SEEN="$T/seen"
+starts() { # <engine>: run update-install and wait for the detached installer
+  rm -f "$SEEN"; env -u CLAUDE_SWITCH_TEST "$1" update-install v1.2.0 >/dev/null 2>"$T/err" || return 1
+  for _ in $(seq 100); do [ -f "$SEEN" ] && return 0; sleep 0.1; done; return 1; }
+B="$T/Apps/Claude Accounts.app"; mkdir -p "$B/Contents/Resources" "$T/Apps/bin"
+cp "$ENGINE" "$B/Contents/Resources/claude-switch"
+/usr/bin/python3 -c "import plistlib,sys;plistlib.dump({'CFBundleIdentifier':'local.claude-accounts'},open(sys.argv[1],'wb'))" "$B/Contents/Info.plist"
+ln -s "$B/Contents/Resources/claude-switch" "$T/Apps/bin/claude-switch"
+B="$(cd "$B" && pwd -P)"
+check "engine in an app: its bundle" 'starts "$B/Contents/Resources/claude-switch" && grep -qxF "dest=$B" "$SEEN"'
+check "engine through a link (Homebrew, ~/.local/bin): the bundle" 'starts "$T/Apps/bin/claude-switch" && grep -qxF "dest=$B" "$SEEN"'
+check "only --tag as argument (older installers refuse other options)" 'grep -qxF "args=--tag v1.2.0" "$SEEN"'
+check "engine from the repo: no destination" 'starts "$ENGINE" && grep -qx "dest=none" "$SEEN"'
+
 echo "update check (gh fallback when curl fails)"
 export CLAUDE_ACCOUNTS_API="file://$T/no-api"
 cat > "$T/gh" <<'GH'
