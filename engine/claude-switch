@@ -2831,9 +2831,15 @@ def update_install(tag):
     path = "/usr/bin:/bin:/usr/sbin:/sbin"
     if os.path.isabs(GH):
         path = f"{os.path.dirname(GH)}:{path}"  # for the installer's gh fallback
+    env = {**os.environ, "PATH": path}
+    # Replace the app copy this engine belongs to (/Applications with Homebrew), not always the one
+    # in ~/Applications. A variable, not an option: an older installer ignores it and does not stop.
+    bundle = own_bundle()
+    if bundle:
+        env["CLAUDE_ACCOUNTS_DEST"] = bundle
     with open(os.path.join(work, "install.log"), "w", encoding="utf-8", errors="replace") as logf:
         subprocess.Popen(["/bin/bash", script, "--tag", tag], stdout=logf,
-                         stderr=subprocess.STDOUT, start_new_session=True, env={**os.environ, "PATH": path})
+                         stderr=subprocess.STDOUT, start_new_session=True, env=env)
     return {"ok": True, "tag": tag}
 
 
@@ -2843,7 +2849,7 @@ AGENT_LABEL = "local.claude-accounts"
 def _uninstall_macos():
     """Remove the app, the login item and the CLI links. Keep the data folder and the backups.
 
-    The app copies: ~/Applications (install-release.sh), /Applications (a drag-install) and the
+    The app copies: ~/Applications (install-release.sh), /Applications (Homebrew, a drag-install) and the
     bundle this engine runs from. In test mode the steps that act outside $HOME (launchctl, pkill,
     the Finder Trash) are not run: they are listed in `stubbed`, and the app goes to $HOME/.Trash.
     If an app copy cannot be removed, the result is an error that names it and lists what was removed.

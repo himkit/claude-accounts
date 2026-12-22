@@ -10,13 +10,19 @@
 # the sha256 of the download, installs the app to ~/Applications, removes the quarantine
 # flag (the app is not notarized), links the CLI into ~/.local/bin, adds the login item,
 # and opens the app.
+#
+# CLAUDE_ACCOUNTS_DEST=<path of an app copy> replaces that copy instead (the in-app update
+# sets it). It is a variable and not an option because an older script must be able to
+# ignore it: an unknown option stops the script. If that copy cannot be replaced, the app
+# goes to ~/Applications.
 set -euo pipefail
+umask 022  # the engine runs this with umask 077; other users must be able to open the app
 REPO="${CLAUDE_ACCOUNTS_REPO:-himkit/claude-accounts}"
 # Test seam: tests point CLAUDE_ACCOUNTS_API to a file:// folder.
 API="${CLAUDE_ACCOUNTS_API:-https://api.github.com}"; API="${API%/}"
 WEB="${CLAUDE_ACCOUNTS_WEB:-https://github.com}"; WEB="${WEB%/}"
 PROTO="=https"; case "$API$WEB" in *file://*) PROTO="=https,file" ;; esac
-DEST="$HOME/Applications/Claude Accounts.app"
+HOME_DEST="$HOME/Applications/Claude Accounts.app"
 TAG="" APP_SRC="" NO_OPEN=""
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -27,7 +33,18 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-WORK="$(mktemp -d)"; trap 'rm -rf "$WORK"' EXIT
+WORK="$(mktemp -d)"; STAGE="" DEST=""
+# Remove the staging folder of place(). If the old app is still in it, put that back first.
+drop_stage() {
+  [ -n "$STAGE" ] || return 0
+  if [ -d "$STAGE/old.app" ] && [ ! -e "$DEST" ] && ! mv "$STAGE/old.app" "$DEST"; then
+    echo "The old app is in $STAGE/old.app" >&2
+  else
+    rm -rf "$STAGE" || true
+  fi
+  STAGE=""
+}
+trap 'rm -rf "$WORK"; drop_stage' EXIT
 
 # The engine is Python and macOS has no python3 without the Xcode Command Line Tools.
 if ! /usr/bin/python3 -c 'import json, re, sys' >/dev/null 2>&1; then
@@ -86,12 +103,67 @@ if [ -z "$APP_SRC" ]; then
 fi
 [ -x "$APP_SRC/Contents/MacOS/ClaudeAccounts" ] || { echo "Not an app bundle: $APP_SRC" >&2; exit 1; }
 
-pkill -x ClaudeAccounts 2>/dev/null || true
+# The executable path of the app that runs now for this user, or nothing.
+running_app() { ps -xo comm= 2>/dev/null | grep -m1 '\.app/Contents/MacOS/ClaudeAccounts$' || true; }
+
+# Can this app copy be replaced? Only our own app, or a new .app path, in a writable folder.
+replaceable() { # <path>
+  case "$1" in /*.app) ;; *) return 1 ;; esac
+  [ -w "$(dirname "$1")" ] || return 1
+  [ -e "$1" ] || return 0
+  [ -w "$1" ] && [ -w "$1/Contents" ] &&
+    [ "$(/usr/bin/defaults read "$1/Contents/Info" CFBundleIdentifier 2>/dev/null)" = local.claude-accounts ]
+}
+
+stop_app() {
+  pkill -x ClaudeAccounts 2>/dev/null || true
+  # Wait for it to end, or `open` below would only bring the old process to the front.
+  for _ in $(seq 50); do pgrep -U "$(id -u)" -x ClaudeAccounts >/dev/null || return 0; sleep 0.1; done
+}
+
+# Put the new app at $DEST. The old app stays until a full copy is ready on the same disk,
+# and comes back if the new one cannot take its place.
+place() {
+  STAGE="$(mktemp -d "$(dirname "$DEST")/.claude-accounts.XXXXXX")" || { STAGE=""; return 1; }
+  ditto "$APP_SRC" "$STAGE/new.app" || return 1
+  # Not notarized: remove the quarantine flag from every file (this xattr has no -r).
+  find "$STAGE/new.app" -print0 | xargs -0 xattr -d com.apple.quarantine 2>/dev/null || true
+  stop_app
+  if [ -e "$DEST" ]; then mv "$DEST" "$STAGE/old.app" || return 1; fi
+  mv "$STAGE/new.app" "$DEST" || return 1  # drop_stage puts the old app back
+  rm -rf "$STAGE" || echo "Could not remove the old app. Delete this folder: $STAGE" >&2
+  STAGE=""
+}
+
+# The path without links, so that the app is replaced and not a link to it.
+real() { if [ -d "$1" ]; then (cd "$1" && pwd -P); else echo "$1"; fi; }
+
 mkdir -p "$HOME/Applications" "$HOME/.local/bin" "$HOME/Library/LaunchAgents"
-rm -rf "$DEST"
-ditto "$APP_SRC" "$DEST"
-# Not notarized: remove the quarantine flag from every file (this xattr has no -r).
-find "$DEST" -print0 | xargs -0 xattr -d com.apple.quarantine 2>/dev/null || true
+RUNNING="$(running_app)"; RUNNING="${RUNNING%/Contents/MacOS/ClaudeAccounts}"
+DEST="${CLAUDE_ACCOUNTS_DEST:-}"
+if [ -z "$DEST" ]; then
+  # The engine of v1.5.0 and older gives no destination. It runs this script from its
+  # `update` folder, and the app that asked for the update still runs: replace that copy.
+  case "$0" in */update/install-release.sh) DEST="$RUNNING" ;; esac
+fi
+HOME_DEST="$(real "$HOME_DEST")"
+DEST="$(real "${DEST:-$HOME_DEST}")"
+PLACED=""
+if [ "$DEST" != "$HOME_DEST" ]; then
+  if replaceable "$DEST" && place; then
+    PLACED=1
+  else
+    echo "Cannot replace $DEST. Installing in $HOME_DEST instead." >&2
+    drop_stage
+    DEST="$HOME_DEST"
+  fi
+fi
+if [ -z "$PLACED" ] && ! place; then
+  echo "Cannot install in $DEST. The old app is not changed." >&2
+  drop_stage
+  if [ -n "$RUNNING" ] && [ -z "$NO_OPEN" ]; then open "$RUNNING" || true; fi  # it may be stopped
+  exit 1
+fi
 if find "$DEST" -print0 | xargs -0 xattr 2>/dev/null | grep -q com.apple.quarantine; then
   echo "Could not remove the quarantine flag. The first time, right-click the app -> Open." >&2
 fi
