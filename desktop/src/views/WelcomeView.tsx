@@ -85,7 +85,7 @@ export function WelcomeView({ onDone }: { onDone: () => void }) {
                       aria-label={`Mine: ${accountTitle(a)}`}
                       onClick={() => void s.setOwned(a, !a.owned)}
                       className="h-[20px] w-[34px] shrink-0 rounded-full border border-line transition-colors"
-                      style={{ background: a.owned ? "var(--accent)" : "var(--bar-track)" }}
+                      style={{ background: a.owned ? "var(--accent)" : "var(--switch-off)" }}
                     >
                       <span
                         className="block h-[14px] w-[14px] rounded-full bg-white shadow transition-transform"

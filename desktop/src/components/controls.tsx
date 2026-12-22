@@ -31,7 +31,7 @@ export function Toggle({
         disabled={disabled}
         onClick={() => onChange(!checked)}
         className="mt-0.5 h-[22px] w-[38px] shrink-0 rounded-full border border-line transition-colors disabled:opacity-45"
-        style={{ background: checked ? "var(--accent)" : "var(--bar-track)" }}
+        style={{ background: checked ? "var(--accent)" : "var(--switch-off)" }}
       >
         <span
           className="block h-[16px] w-[16px] rounded-full bg-white shadow transition-transform"

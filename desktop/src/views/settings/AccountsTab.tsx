@@ -34,7 +34,7 @@ function MiniSwitch({
       disabled={disabled}
       onClick={() => onChange(!checked)}
       className="h-[20px] w-[34px] shrink-0 rounded-full border border-line transition-colors disabled:opacity-45"
-      style={{ background: checked ? "var(--accent)" : "var(--bar-track)" }}
+      style={{ background: checked ? "var(--accent)" : "var(--switch-off)" }}
     >
       <span
         className="block h-[14px] w-[14px] rounded-full bg-white shadow transition-transform"
