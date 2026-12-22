@@ -26,7 +26,7 @@ Commands:
   uninstall                   remove the claude-switch link (on macOS also the app and login item); keeps saved logins and backups
   help                        this text
 
-Used by the app (JSON, not documented): status, verify, save-login, tick, usage-cookies, remove, label, mine, not-mine, hide, unhide, pin, unpin, order, set, open-session, update-check, update-install
+Used by the app (JSON, not documented): status, verify, save-login, tick, usage-cookies, remove, label, mine, not-mine, hide, unhide, pin, unpin, order, set, open-session, open-claude, update-check, update-install
 
 <account> is a full account UUID or its first 8 characters.
 
@@ -3121,6 +3121,8 @@ def main(argv):
         if IS_MAC and not password:
             raise Fail("Give the Claude Safe Storage password on stdin.")
         out = usage_cookies(password)
+    elif cmd == "open-claude":
+        open_claude(); out = {"ok": True}
     elif cmd == "open-session":
         open_claude(f"claude://claude.ai/epitaxy/{args[0]}"); out = {"ok": True}
     else:

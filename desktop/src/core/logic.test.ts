@@ -54,6 +54,7 @@ import {
   newlyPaused,
   nextAccount,
   moveTarget,
+  clampBackupKeep,
   orderAfterMove,
   ownedAccounts,
   panelOrder,
@@ -454,6 +455,9 @@ describe("Account order", () => {
   });
   it("drag of an unknown id changes nothing", () => {
     expect(orderAfterMove(s, ["dddd4444"], 0)).toEqual([A, B, C]);
+  });
+  it("days of backups stay between 1 and 60", () => {
+    expect([0, 1, 7, 60, 61].map(clampBackupKeep)).toEqual([1, 1, 7, 60, 60]);
   });
   it("isPinned", () => {
     expect(isPinned(ordered([], [B]), B) && !isPinned(s, B)).toBe(true);

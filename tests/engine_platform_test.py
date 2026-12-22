@@ -861,6 +861,9 @@ def test_open_claude_detached():
         log_text = open(log_path, encoding="utf-8").read() if os.path.exists(log_path) else ""
         check("the fake opener was started with the claude:// URL",
               "claude://claude.ai/epitaxy/sess-1" in log_text, log_text.strip())
+        r = run_cli(make_env(tmp), "open-claude")
+        check("open-claude answers with JSON (test mode opens nothing)",
+              r.returncode == 0 and json.loads(r.stdout) == {"ok": True}, r.stderr.strip())
         if os.path.exists(pid_path):
             try:
                 pid = int(open(pid_path, encoding="utf-8").read().strip())
