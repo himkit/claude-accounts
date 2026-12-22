@@ -49,7 +49,9 @@ def one_case(rng, case):
         os.makedirs(sess)
         env = {"PATH": "/usr/bin:/bin", "HOME": os.path.join(tmp, "home"), "CLAUDE_APP_DIR": app,
                "CLAUDE_SWITCH_HOME": os.path.join(tmp, "sw"), "CLAUDE_SWITCH_BACKUPS": os.path.join(tmp, "bk"),
-               "CLAUDE_SWITCH_TEST": "1", "CLAUDE_INFO_PLIST": os.path.join(tmp, "none.plist")}
+               "CLAUDE_SWITCH_TEST": "1", "CLAUDE_INFO_PLIST": os.path.join(tmp, "none.plist"),
+               "CLAUDE_SWITCH_SECURITY": os.path.join(ROOT, "tests", "Fixtures", "fake-security"),
+               "FAKE_KEYCHAIN": os.path.join(tmp, "keychain.json")}
         for _k in ("SYSTEMROOT", "USERPROFILE"):  # Windows needs these for a child process
             if os.environ.get(_k):
                 env[_k] = os.environ[_k]

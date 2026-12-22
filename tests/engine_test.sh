@@ -4,7 +4,8 @@ set -u
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 ENGINE="$ROOT/engine/claude-switch"
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
-export CLAUDE_APP_DIR="$T/app" CLAUDE_SWITCH_HOME="$T/home" CLAUDE_SWITCH_BACKUPS="$T/backups" CLAUDE_SWITCH_TEST=1 HOME="$T/userhome" CLAUDE_INFO_PLIST="$T/Info.plist"
+export CLAUDE_APP_DIR="$T/app" CLAUDE_SWITCH_HOME="$T/home" CLAUDE_SWITCH_BACKUPS="$T/backups" CLAUDE_SWITCH_TEST=1 HOME="$T/userhome" CLAUDE_INFO_PLIST="$T/Info.plist" \
+       CLAUDE_SWITCH_SECURITY="$ROOT/tests/Fixtures/fake-security" FAKE_KEYCHAIN="$T/keychain.json"
 plist() { /usr/bin/python3 -c "import plistlib;plistlib.dump({'CFBundleShortVersionString':'$1'},open('$T/Info.plist','wb'))"; }
 plist 4.23118.0
 A="$T/app"; mkdir -p "$A/claude-code-sessions/AAAAAAAA-1/org1" "$A/claude-code-sessions/BBBBBBBB-2/org2" "$HOME"
@@ -75,7 +76,7 @@ echo "errors"
 check "switch to unknown fails" '! E switch DDDD >/dev/null && grep -q Unknown "$T/err"'
 E forget AAAAAAAA >/dev/null
 check "forget removes login" '[ ! -d "$CLAUDE_SWITCH_HOME/profiles/AAAAAAAA-1" ]'
-check "switch without login fails" '! E switch AAAAAAAA >/dev/null && grep -q "No saved login" "$T/err"'
+check "switch without login fails" '! E switch AAAAAAAA >/dev/null && grep -q "No desktop login" "$T/err"'
 check "lock blocks a second switch" '/usr/bin/python3 -c "import fcntl,subprocess,sys;f=open(\"$CLAUDE_SWITCH_HOME/lock\",\"w\");fcntl.flock(f,fcntl.LOCK_EX);sys.exit(subprocess.call([\"$ENGINE\",\"add\"],stderr=subprocess.DEVNULL)==0)"'
 
 echo "labels, hide, settings"
@@ -289,7 +290,7 @@ E order "$D" "$cur" >/dev/null; E pin DDDDDDDD >/dev/null; E pin "$cur" >/dev/nu
 setting() { /usr/bin/python3 -c "import json;print(' '.join(json.load(open('$CLAUDE_SWITCH_HOME/settings.json')).get('$1') or []))"; }
 others() { (cd "$S" && find . -type f ! -path "./$D/*" -print0 | sort -z | xargs -0 shasum); }
 o_before="$(others)"
-check "remove the current account is refused" '! E remove "$cur" >/dev/null && grep -q "current account" "$T/err"'
+check "remove the current account is refused" '! E remove "$cur" >/dev/null && grep -q "desktop app uses this account" "$T/err"'
 check "...and its folder stays" '[ -d "$S/$cur" ]'
 check "remove an unknown account fails" '! E remove EEEE >/dev/null && grep -q Unknown "$T/err"'
 /usr/bin/python3 -c "import fcntl,time;f=open('$CLAUDE_SWITCH_HOME/lock','w');fcntl.flock(f,fcntl.LOCK_EX);time.sleep(4)" & holder=$!
