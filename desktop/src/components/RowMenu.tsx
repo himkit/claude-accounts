@@ -23,6 +23,18 @@ export function RowMenu({
   disabled?: boolean;
 }) {
   const [open, setOpen] = useState(false);
+  // Fixed to the window, so a scrolling table does not clip it; above the button when there is no room below.
+  const [place, setPlace] = useState<React.CSSProperties>({});
+  const toggle = () => {
+    const r = btnRef.current?.getBoundingClientRect();
+    if (!open && r) {
+      const height = items.length * 32 + 10;
+      const right = window.innerWidth - r.right;
+      const below = r.bottom + height <= window.innerHeight || r.top < height;
+      setPlace(below ? { top: r.bottom, right } : { bottom: window.innerHeight - r.top, right });
+    }
+    setOpen(!open);
+  };
   const btnRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
 
@@ -51,10 +63,15 @@ export function RowMenu({
       }
     };
     window.addEventListener("keydown", onKey, true);
+    const close = () => setOpen(false);
     window.addEventListener("mousedown", onDown);
+    window.addEventListener("scroll", close, true);
+    window.addEventListener("resize", close);
     return () => {
       window.removeEventListener("keydown", onKey, true);
       window.removeEventListener("mousedown", onDown);
+      window.removeEventListener("scroll", close, true);
+      window.removeEventListener("resize", close);
     };
   }, [open ]);
 
@@ -67,7 +84,7 @@ export function RowMenu({
         aria-haspopup="menu"
         aria-expanded={open}
         disabled={disabled}
-        onClick={() => setOpen((v) => !v)}
+        onClick={toggle}
         className="rounded-md p-1 text-secondary hover:bg-wash disabled:opacity-45"
       >
         <Ellipsis size={16} />
@@ -75,8 +92,8 @@ export function RowMenu({
       {open && (
         <div
           role="menu"
-          className="absolute right-0 z-30 w-44 rounded-lg border border-line bg-raised py-1"
-          style={{ boxShadow: "var(--shadow)" }}
+          className="fixed z-30 w-44 rounded-lg border border-line bg-raised py-1"
+          style={{ ...place, boxShadow: "var(--shadow)" }}
         >
           {items.map((it) => (
             <button

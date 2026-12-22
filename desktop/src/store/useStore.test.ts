@@ -108,7 +108,8 @@ function harness(opts: HarnessOpts = {}) {
     if (args[0] === "status") return { ok: true, output: JSON.stringify(status) };
     return { ok: true, output: "{}" };
   });
-  const engine: Engine = { run, liveUsageFetch, platform, appVersion, openPath, setKeepRunning };
+  const enginePath = vi.fn(async (): Promise<string> => "/engine/claude-switch");
+  const engine: Engine = { run, liveUsageFetch, platform, appVersion, enginePath, openPath, setKeepRunning };
   const openUrl = vi.fn(async (_url: string): Promise<void> => undefined);
   const copyText = vi.fn(async (_text: string): Promise<void> => undefined);
   const closeWindow = vi.fn(async (): Promise<void> => undefined);
@@ -1053,6 +1054,67 @@ describe("update, uninstall, debug report and log", () => {
     await s(h3).refresh();
     await s(h3).openLog();
     expect(h3.openPath).toHaveBeenCalledWith("%APPDATA%\\Claude Account Switcher\\switch.log");
+  });
+});
+
+describe("window, repair and folder actions", () => {
+  it("windowFocused reads the status one time, also when the focus event comes twice", async () => {
+    const h = harness();
+    await Promise.all([s(h).windowFocused(), s(h).windowFocused()]);
+    expect(parseCalls(h.calls, "status").length).toBe(1);
+    await s(h).windowFocused();
+    expect(parseCalls(h.calls, "status").length).toBe(2);
+  });
+
+  it("windowFocused does nothing while a task runs", async () => {
+    const h = harness();
+    h.store.setState({ busy: "Switching…" });
+    await s(h).windowFocused();
+    expect(h.calls).toEqual([]);
+  });
+
+  it("recover runs again at once, also within 60 s of a failed automatic try", async () => {
+    const h = harness({ status: makeStatus({ pendingRecovery: true }), now: () => 1000 });
+    h.responses.set("recover", { ok: false, output: "cannot recover" });
+    await s(h).refresh();
+    await s(h).recover();
+    expect(parseCalls(h.calls, "recover").length).toBe(2);
+    expect(s(h).banner).toEqual({ kind: "error", text: "cannot recover" });
+  });
+
+  it("openFolder opens the engine's folders, and shows why it cannot", async () => {
+    const h = harness({ status: makeStatus({ paths: { app: "/app", base: "/data/base", backups: "/data/backups" } }) });
+    await s(h).openFolder("backups");
+    expect(h.openPath).not.toHaveBeenCalled(); // no status yet
+    await s(h).refresh();
+    await s(h).openFolder("base");
+    await s(h).openFolder("backups");
+    expect(h.openPath.mock.calls).toEqual([["/data/base"], ["/data/backups"]]);
+    h.openPath.mockRejectedValueOnce(new Error("no such folder"));
+    await s(h).openFolder("backups");
+    expect(s(h).banner).toEqual({ kind: "error", text: "Cannot open /data/backups: no such folder" });
+  });
+
+  it("openClaude asks the engine, and shows its error", async () => {
+    const h = harness();
+    await s(h).openClaude();
+    expect(h.calls).toEqual([["open-claude"]]);
+    expect(s(h).banner).toBeNull();
+    h.responses.set("open-claude", { ok: false, output: "no app" });
+    await s(h).openClaude();
+    expect(s(h).banner).toEqual({ kind: "error", text: "no app" });
+  });
+
+  it("copyAccountId copies the full ID and says so", async () => {
+    const h = harness();
+    await s(h).refresh();
+    const a = s(h).accounts[0];
+    await s(h).copyAccountId(a);
+    expect(h.copyText).toHaveBeenCalledWith(a.id);
+    expect(s(h).banner?.kind).toBe("success");
+    h.copyText.mockRejectedValueOnce(new Error("no clipboard"));
+    await s(h).copyAccountId(a);
+    expect(s(h).banner).toEqual({ kind: "error", text: "Cannot copy the account ID: no clipboard" });
   });
 });
 

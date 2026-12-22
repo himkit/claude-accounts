@@ -1,7 +1,9 @@
 import { useEffect } from "react";
-import { Archive } from "lucide-react";
+import { Archive, FolderOpen, Minus, Plus } from "lucide-react";
 import { useAppStore } from "~/store";
 import { useUiStore } from "~/store/ui";
+import { Toggle } from "~/components/controls";
+import { clampBackupKeep } from "~/core/logic";
 
 /** Format the backup's modified time the way the list does: relative. */
 function modifiedLine(modified: number): string {
@@ -17,6 +19,10 @@ export function BackupsTab() {
   const s = useAppStore();
   const ui = useUiStore();
   const busy = s.busy !== null;
+  const st = s.status;
+  const keep = st?.settings.backupKeep ?? 7;
+  const setKeep = (days: number) => void s.setNumber("backupKeep", clampBackupKeep(days));
+  const step = "rounded-md border border-line bg-surface p-1 text-secondary hover:bg-wash disabled:opacity-45";
 
   useEffect(() => {
     void s.loadBackups();
@@ -25,18 +31,48 @@ export function BackupsTab() {
 
   return (
     <div className="max-w-[560px]">
+      <Toggle
+        label="Daily backup"
+        help="Copy all session lists to the backup folder once a day."
+        checked={st?.settings.dailyBackup ?? true}
+        disabled={!st || busy}
+        onChange={(v) => void s.set("dailyBackup", v)}
+      />
+      <div className="flex items-center justify-between gap-4 py-1.5">
+        <span className="text-[13px] text-ink">Days of backups to keep</span>
+        <div className="flex items-center gap-2">
+          <button type="button" aria-label="Keep one day less" disabled={!st || busy || keep <= 1} onClick={() => setKeep(keep - 1)} className={step}>
+            <Minus size={14} />
+          </button>
+          <span className="w-6 text-center text-[13px] tabular-nums text-ink" aria-live="polite">{keep}</span>
+          <button type="button" aria-label="Keep one day more" disabled={!st || busy || keep >= 60} onClick={() => setKeep(keep + 1)} className={step}>
+            <Plus size={14} />
+          </button>
+        </div>
+      </div>
+      <div className="mb-3 mt-1 border-t border-line" />
       <div className="flex flex-wrap items-center justify-between gap-2">
         <p className="text-[12px] text-secondary">
           A restore backs up the current state first, so you can undo it.
         </p>
+        <div className="flex shrink-0 gap-1.5">
+        <button
+          type="button"
+          disabled={!st?.paths}
+          onClick={() => void s.openFolder("backups")}
+          className="flex shrink-0 items-center gap-1.5 rounded-md border border-line bg-surface px-2.5 py-1 text-[12px] text-ink hover:bg-wash disabled:opacity-45"
+        >
+          <FolderOpen size={14} /> Open folder
+        </button>
         <button
           type="button"
           disabled={busy}
-          onClick={() => void s.backup()}
+          onClick={() => void s.backup().then(() => s.loadBackups())}
           className="flex shrink-0 items-center gap-1.5 rounded-md border border-line bg-surface px-2.5 py-1 text-[12px] text-ink hover:bg-wash disabled:opacity-45"
         >
           <Archive size={14} /> Back up now
         </button>
+        </div>
       </div>
       {s.backups.length === 0 ? (
         <p className="mt-4 text-[13px] text-secondary">No backups yet.</p>

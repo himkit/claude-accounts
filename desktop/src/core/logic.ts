@@ -123,6 +123,11 @@ export function ownedAccounts(s: Status): Account[] {
   return s.accounts.filter((a) => a.owned);
 }
 
+/** The days of backups to keep, in the range Settings allows. */
+export function clampBackupKeep(days: number): number {
+  return Math.max(1, Math.min(60, Math.round(days)));
+}
+
 /** True when another account has a saved login, so a switch is possible. */
 export function canSwitchElsewhere(s: Status): boolean {
   return s.accounts.some((a) => !a.current && a.savedLogin);

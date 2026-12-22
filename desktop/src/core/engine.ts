@@ -22,6 +22,8 @@ export interface Engine {
   liveUsageFetch(): Promise<Record<string, LiveAccountUsage>>;
   platform(): Promise<Platform>;
   appVersion(): Promise<string>;
+  /** The engine program the host runs, for Settings → Advanced. */
+  enginePath(): Promise<string>;
   openPath(path: string): Promise<void>;
   setKeepRunning(value: boolean): Promise<void>;
 }
@@ -74,6 +76,11 @@ export function createEngine(deps: EngineDeps = {}): Engine {
     async appVersion(): Promise<string> {
       requireTauri();
       return String((await invokeImpl<string>("app_version")) ?? "");
+    },
+
+    async enginePath(): Promise<string> {
+      requireTauri();
+      return String((await invokeImpl<string>("engine_path")) ?? "");
     },
 
     async openPath(path: string): Promise<void> {
