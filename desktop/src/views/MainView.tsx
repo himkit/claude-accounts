@@ -1,10 +1,13 @@
+import { useState } from "react";
 import {
   Activity,
   Download,
+  ExternalLink,
   KeyRound,
   Pause,
   Pin,
   RefreshCw,
+  RotateCw,
   Settings,
   Star,
   UserPlus,
@@ -12,7 +15,8 @@ import {
 } from "lucide-react";
 import { useAppStore } from "~/store";
 import { useUiStore } from "~/store/ui";
-import { guardBanner, removeRefusal } from "~/core/copy";
+import { guardBanner } from "~/core/copy";
+import { canSwitchElsewhere } from "~/core/logic";
 import {
   detailsLine,
   lastUsedLine,
@@ -23,7 +27,8 @@ import {
 import type { Account, PausedSession } from "~/core/types";
 import { Avatar } from "~/components/Avatar";
 import { BannerView } from "~/components/Banner";
-import { RowMenu, type MenuItem } from "~/components/RowMenu";
+import { RowMenu } from "~/components/RowMenu";
+import { accountMenuItems } from "~/components/accountMenu";
 import { UsageBars } from "~/components/UsageBars";
 
 /** Move focus between account rows with ↑/↓; Enter triggers the row action. */
@@ -50,35 +55,7 @@ function AccountRow({ a, disabled }: { a: Account; disabled: boolean }) {
   const needSignin = needsSignInToSave(a);
   const emphasized = s.emphasizedSwitchId === a.id;
   const pinned = s.isPinned(a);
-  const refusal = removeRefusal(s.status, a);
-
-  const items: MenuItem[] = [
-    { label: pinned ? "Unpin" : "Pin", onSelect: () => void s.setPinned(a, !pinned) },
-    {
-      label: a.owned ? "Not mine" : "Mark as mine",
-      onSelect: () => void s.setOwned(a, !a.owned),
-    },
-    {
-      label: a.hidden ? "Show in list" : "Hide",
-      disabled: a.current && !a.hidden,
-      disabledReason: "The current account always shows.",
-      onSelect: () => void s.setHidden(a, !a.hidden),
-    },
-    { label: "Rename", onSelect: () => ui.openDialog({ kind: "rename", id: a.id }) },
-    {
-      label: "Forget login",
-      disabled: !a.savedLogin,
-      disabledReason: "This account has no saved login.",
-      onSelect: () => ui.openDialog({ kind: "forget", id: a.id }),
-    },
-    {
-      label: "Remove",
-      destructive: true,
-      disabled: refusal !== null,
-      disabledReason: refusal ?? undefined,
-      onSelect: () => ui.openDialog({ kind: "remove", id: a.id }),
-    },
-  ];
+  const items = accountMenuItems(a, s, ui.openDialog);
 
   return (
     <article
@@ -204,6 +181,15 @@ export function MainView() {
   const liveOn = st?.settings.liveUsage === true;
   const guard = st && !s.banner ? guardBanner(st) : null;
   const paused = st?.paused ?? [];
+  const [refreshing, setRefreshing] = useState(false);
+  const refresh = async () => {
+    setRefreshing(true);
+    try {
+      await s.refresh();
+    } finally {
+      setRefreshing(false);
+    }
+  };
 
   const statusLine = !st
     ? "Reading accounts…"
@@ -279,7 +265,28 @@ export function MainView() {
             )}
             <button
               type="button"
+              aria-label="Open Claude"
+              title="Open Claude"
+              disabled={busy}
+              onClick={() => void s.openClaude()}
+              className="rounded-md p-1.5 text-secondary hover:bg-wash disabled:opacity-45"
+            >
+              <ExternalLink size={18} />
+            </button>
+            <button
+              type="button"
+              aria-label="Refresh"
+              title="Refresh"
+              disabled={busy || refreshing}
+              onClick={() => void refresh()}
+              className="rounded-md p-1.5 text-secondary hover:bg-wash disabled:opacity-45"
+            >
+              <RotateCw size={18} />
+            </button>
+            <button
+              type="button"
               aria-label="Settings"
+              title="Settings"
               onClick={() => ui.setView("settings")}
               className="rounded-md p-1.5 text-secondary hover:bg-wash"
             >
@@ -402,6 +409,11 @@ export function MainView() {
                   <PausedRow key={p.id} p={p} disabled={busy} />
                 ))}
               </div>
+              {st && canSwitchElsewhere(st) && (
+                <p className="mt-1.5 text-[12px] text-secondary">
+                  Switch accounts to keep going, then type “continue”.
+                </p>
+              )}
             </section>
           )}
         </div>

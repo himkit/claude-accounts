@@ -34,6 +34,14 @@ export function GeneralTab() {
         onChange={(v) => void s.setKeepRunning(v)}
       />
       <div className="my-1 border-t border-line" />
+      <Toggle
+        label="Save logins automatically"
+        help="Every 5 minutes, save the login Claude uses now."
+        checked={st?.settings.autoSaveLogins ?? true}
+        disabled={!st || s.busy !== null}
+        onChange={(v) => void s.set("autoSaveLogins", v)}
+      />
+      <div className="my-1 border-t border-line" />
       <div className="py-1.5">
         <p className="text-[13px] text-ink">Shortcuts</p>
         <div className="mt-1.5 space-y-1.5">

@@ -26,7 +26,7 @@ Commands:
   uninstall                   remove the claude-switch link (on macOS also the app and login item); keeps saved logins and backups
   help                        this text
 
-Used by the app (JSON, not documented): status, verify, save-login, tick, usage-cookies, remove, label, mine, not-mine, hide, unhide, pin, unpin, order, set, open-session, update-check, update-install
+Used by the app (JSON, not documented): status, verify, save-login, tick, usage-cookies, remove, label, mine, not-mine, hide, unhide, pin, unpin, order, set, open-session, open-claude, update-check, update-install
 
 <account> is a full account UUID or its first 8 characters.
 
@@ -383,13 +383,20 @@ def read_json(path, default=None):
 
 
 def write_json(path, data, fsync=False):
-    tmp = path + ".tmp"
-    with open(long_path(tmp), "w", encoding="utf-8") as f:
-        json.dump(data, f, indent=2)
-        if fsync:
-            f.flush()
-            os.fsync(f.fileno())
-    replace_path(tmp, path, what=f"Cannot write {path}")
+    # Two engine processes can write one file at the same time (status takes no lock), so each
+    # write has its own temporary file. With a shared name, one process renames the other's file.
+    tmp = f"{path}.{os.urandom(6).hex()}.tmp"
+    try:
+        with open(long_path(tmp), "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2)
+            if fsync:
+                f.flush()
+                os.fsync(f.fileno())
+        replace_path(tmp, path, what=f"Cannot write {path}")
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.remove(long_path(tmp))
+        raise
 
 
 def settings():
@@ -1782,7 +1789,7 @@ def limit_hits(days=8):
                 scans[cli] = dict(scan_transcript(path, entry, cutoff), path=path)
     new_cache = {"v": 3, "sessions": sessions, "transcripts": scans}
     if new_cache != cache:
-        with contextlib.suppress(OSError):
+        with contextlib.suppress(OSError, Fail):  # only a cache: the next scan writes it again
             write_json(LIMIT_SCAN, new_cache)
     timeline = active_timeline()
     known = set(known_accounts())
@@ -3127,6 +3134,8 @@ def main(argv):
         if IS_MAC and not password:
             raise Fail("Give the Claude Safe Storage password on stdin.")
         out = usage_cookies(password)
+    elif cmd == "open-claude":
+        open_claude(); out = {"ok": True}
     elif cmd == "open-session":
         open_claude(f"claude://claude.ai/epitaxy/{args[0]}"); out = {"ok": True}
     else:

@@ -27,6 +27,7 @@ export const DEMO_STATUS: Status = {
   versionTested: true,
   layoutProblems: [],
   pendingRecovery: false,
+  paths: { app: "~/.config/Claude", base: "~/.local/share/claude-account-switcher", backups: "~/Backups/claude-sessions" },
   settings: {
     syncOnSwitch: false,
     syncConfirmed: true,
@@ -207,6 +208,7 @@ const store = create<AppStore>()((set, get) => ({
   welcomeDone: init.welcomeDone,
   platform: "macos",
   appVersion: "1.3.0",
+  enginePath: "~/claude-accounts/engine/claude-switch",
 
   get accounts() { return panelOrder(get().status ?? init.status, true); },
   get visibleAccounts() {
@@ -255,6 +257,8 @@ const store = create<AppStore>()((set, get) => ({
 
   run: async () => ({ ok: true, output: "{}" }),
   refresh: async () => {},
+  windowFocused: async () => {},
+  recover: async () => { await get().perform("Repairing an unfinished switch…", []); },
   refreshLiveUsage: async () => {},
   tick: async () => {},
   perform: async (label) => { set({ busy: label, banner: null }); await wait(600); set({ busy: null }); return {}; },
@@ -342,6 +346,9 @@ const store = create<AppStore>()((set, get) => ({
     return text;
   },
   openLog: async () => {},
+  openFolder: async () => {},
+  openClaude: async () => {},
+  copyAccountId: async (a) => set({ banner: { kind: "success", text: `The account ID of ${a.name} is copied.` } }),
 }));
 
 // A zustand update copies the getters above as plain values, so derive the lists again after each change.

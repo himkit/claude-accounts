@@ -56,6 +56,8 @@ export interface AppStore {
   welcomeDone: boolean;
   platform: Platform;
   appVersion: string;
+  /** The engine program the app runs; "" until the host tells it. */
+  enginePath: string;
 
   // ---- derived (pure rules live in core/logic.ts)
   readonly accounts: Account[];
@@ -81,6 +83,10 @@ export interface AppStore {
   // ---- engine and lifecycle
   run(args: string[], input?: string): Promise<EngineResult>;
   refresh(): Promise<void>;
+  /** The window came to the front: read the status and the live usage again, one time per call at most. */
+  windowFocused(): Promise<void>;
+  /** Finish or roll back a switch that stopped in the middle (Settings → Advanced). */
+  recover(): Promise<void>;
   refreshLiveUsage(opts?: { panelOpened?: boolean; force?: boolean }): Promise<void>;
   tick(): Promise<void>;
   perform(label: string, args: string[]): Promise<Record<string, unknown> | null>;
@@ -127,6 +133,11 @@ export interface AppStore {
   finishWelcome(): void;
   copyDebugReport(): Promise<string>;
   openLog(): Promise<void>;
+  /** Show the folder of the saved logins and settings, or of the backups, in the file manager. */
+  openFolder(which: "base" | "backups"): Promise<void>;
+  /** Open the Claude desktop app. */
+  openClaude(): Promise<void>;
+  copyAccountId(a: Account): Promise<void>;
 }
 
 /** The hook: returns the whole store, like the ObservableObject in the macOS app. */
