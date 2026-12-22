@@ -2,6 +2,7 @@ name: Desktop
 
 on:
   push:
+    branches: [main]  # a pull request runs through pull_request; one run each, macOS runners are scarce
   pull_request:
 
 jobs:

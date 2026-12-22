@@ -1,7 +1,7 @@
 name: CI
 on:
   push:
-    branches: ["**"]
+    branches: [main]  # a pull request runs through pull_request; one run each, macOS runners are scarce
   pull_request:
 
 jobs:
