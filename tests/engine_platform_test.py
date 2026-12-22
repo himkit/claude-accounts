@@ -941,6 +941,55 @@ def test_uninstall_and_update_off_mac():
         cleanup(tmp)
 
 
+def test_concurrent_json_writes():
+    heading("two engine processes write the same JSON file")
+    tmp = tempfile.mkdtemp()
+    try:
+        env = make_env(tmp)
+        mod = load_engine(env, "engine_json_write")
+        folder = os.path.join(tmp, "json")
+        os.makedirs(folder)
+        path = os.path.join(folder, "cache.json")
+        real = mod.replace_path
+
+        def replace_after_other_writer(src, dst, what="Replace file"):
+            mod.replace_path = real
+            mod.write_json(path, {"writer": "other"})  # finishes between our write and our rename
+            real(src, dst, what=what)
+
+        mod.replace_path = replace_after_other_writer
+        error = ""
+        try:
+            mod.write_json(path, {"writer": "first"})
+        except mod.Fail as e:
+            error = str(e)
+        finally:
+            mod.replace_path = real
+        check("an overlapping write does not break the first one", not error, error)
+        check("...the last rename wins", mod.read_json(path) == {"writer": "first"})
+        check("...and no temporary file stays", os.listdir(folder) == ["cache.json"], str(os.listdir(folder)))
+
+        def replace_fails(src, dst, what="Replace file"):
+            raise mod.Fail(what)
+
+        mod.replace_path = replace_fails
+        try:
+            mod.write_json(path, {"writer": "failed"})
+            failed = False
+        except mod.Fail:
+            failed = True
+        check("a failed write is reported", failed)
+        check("...and leaves only the old file",
+              os.listdir(folder) == ["cache.json"] and mod.read_json(path) == {"writer": "first"})
+        try:
+            hits, error = mod.limit_hits(), ""
+        except mod.Fail as e:
+            hits, error = None, str(e)
+        check("a scan cache that cannot be written does not stop status", hits == {}, error)
+    finally:
+        cleanup(tmp)
+
+
 def main():
     test_switch_unicode()
     test_bad_config_keeps_login()
@@ -954,6 +1003,7 @@ def main():
     test_cli_logins_off_mac()
     test_open_claude_detached()
     test_end_journal()
+    test_concurrent_json_writes()
     test_decryption()
     test_uninstall_and_update_off_mac()
     print()
