@@ -124,6 +124,7 @@ export function createAppStore(deps: AppStoreDeps): StateCreator<AppStore, [], [
       });
 
     let recovering = false;
+    let focusRunning = false;
     let lastRecoverAttempt: number | null = null;
     let liveUsageRunning = false;
     let nextRunning = false;
@@ -300,6 +301,7 @@ export function createAppStore(deps: AppStoreDeps): StateCreator<AppStore, [], [
       welcomeDone: prefs.getWelcomeDone(),
       platform: initialPlatform,
       appVersion: initialAppVersion,
+      enginePath: "",
 
       ...initialDerived,
 
@@ -368,6 +370,19 @@ export function createAppStore(deps: AppStoreDeps): StateCreator<AppStore, [], [
         }
         notifier.update(get().status ?? st);
       },
+
+      async windowFocused(): Promise<void> {
+        if (focusRunning || get().busy != null) return;
+        focusRunning = true;
+        try {
+          await get().refresh();
+          await get().refreshLiveUsage({ panelOpened: true });
+        } finally {
+          focusRunning = false;
+        }
+      },
+
+      recover: () => recoverNow(),
 
       async refreshLiveUsage(opts?: { panelOpened?: boolean; force?: boolean }): Promise<void> {
         const panelOpened = opts?.panelOpened ?? false;
@@ -771,6 +786,30 @@ export function createAppStore(deps: AppStoreDeps): StateCreator<AppStore, [], [
           update({ banner: { kind: "error", text: message(e) } });
         }
       },
+
+      async openFolder(which: "base" | "backups"): Promise<void> {
+        const path = get().status?.paths?.[which];
+        if (!path) return;
+        try {
+          await engine.openPath(path);
+        } catch (e) {
+          update({ banner: { kind: "error", text: `Cannot open ${replaceHome(path)}: ${message(e)}` } });
+        }
+      },
+
+      async openClaude(): Promise<void> {
+        const r = await get().run(["open-claude"]);
+        if (!r.ok) update({ banner: { kind: "error", text: r.output } });
+      },
+
+      async copyAccountId(a: Account): Promise<void> {
+        try {
+          if (deps.copyText) await deps.copyText(a.id);
+          update({ banner: { kind: "success", text: `The account ID of ${accountTitle(a)} is copied.` } });
+        } catch (e) {
+          update({ banner: { kind: "error", text: `Cannot copy the account ID: ${message(e)}` } });
+        }
+      },
     };
 
     return store;
@@ -903,6 +942,11 @@ export function initStore(): void {
       // leave the default platform
     }
     try {
+      store.setState({ enginePath: await defaultEngine.enginePath() });
+    } catch {
+      // Settings shows no engine path
+    }
+    try {
       store.setState({ launchAtLogin: await defaultAutostart.isEnabled() });
     } catch {
       // leave off
@@ -922,6 +966,10 @@ export function initStore(): void {
     await store.getState().refresh();
     await store.getState().tick();
     scheduleTick();
+    // After the first read, so the start does not read twice.
+    await getCurrentWindow().onFocusChanged(({ payload: focused }) => {
+      if (focused) void store.getState().windowFocused();
+    });
   })();
 }
 

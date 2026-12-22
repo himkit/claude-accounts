@@ -1,8 +1,8 @@
-import { ArrowDown, ArrowUp, Pin, PinOff } from "lucide-react";
+import { ArrowDown, ArrowUp, Pin, UserPlus } from "lucide-react";
 import { useAppStore } from "~/store";
 import { useUiStore } from "~/store/ui";
-import { removeRefusal } from "~/core/copy";
 import {
+  accountTitle,
   lastLimitText,
   loginText,
   planText,
@@ -14,6 +14,8 @@ import { moveTarget } from "~/core/logic";
 import type { Account } from "~/core/types";
 import { Avatar } from "~/components/Avatar";
 import { RowMenu } from "~/components/RowMenu";
+import { accountMenuItems } from "~/components/accountMenu";
+import { UsageCell } from "~/components/UsageBars";
 
 function MiniSwitch({
   label,
@@ -55,17 +57,35 @@ export function AccountsTab() {
   const ui = useUiStore();
   const rows = s.accounts; // hidden accounts too: Show turns them on again here
   const busy = s.busy !== null;
+  const liveOn = s.status?.settings.liveUsage === true;
 
   const move = (a: Account, dir: -1 | 1) => {
     const to = moveTarget(rows.map((r) => r.id), a.id, dir);
     if (to !== null) void s.reorder([a.id], to);
   };
 
+  const footer = (
+    <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+      <button
+        type="button"
+        disabled={busy}
+        onClick={() => ui.openDialog({ kind: "add" })}
+        className="flex items-center gap-1.5 rounded-md border border-line bg-surface px-2.5 py-1 text-[12px] text-ink hover:bg-wash disabled:opacity-45"
+      >
+        <UserPlus size={14} /> Add account…
+      </button>
+      <p className="text-[12px] text-secondary">
+        Sort with the arrows. Only accounts marked as mine take part in sync.
+      </p>
+    </div>
+  );
+
   if (rows.length === 0) {
     return (
-      <p className="text-[13px] text-secondary">
-        No accounts yet. Add one from the main view to save its login.
-      </p>
+      <>
+        <p className="text-[13px] text-secondary">No accounts yet. Add one to save its login.</p>
+        {footer}
+      </>
     );
   }
 
@@ -78,12 +98,12 @@ export function AccountsTab() {
             <th scope="col" className="whitespace-nowrap px-1.5 font-medium">Plan</th>
             <th scope="col" className="whitespace-nowrap px-1.5 font-medium" title="Sessions">Sess.</th>
             <th scope="col" className="whitespace-nowrap px-1.5 font-medium">Switched</th>
-            <th scope="col" className="whitespace-nowrap px-1.5 font-medium">Limit</th>
+            <th scope="col" className="whitespace-nowrap px-1.5 font-medium">{liveOn ? "Usage" : "Limit"}</th>
             <th scope="col" className="whitespace-nowrap px-1.5 font-medium">Login</th>
             <th scope="col" className="whitespace-nowrap px-1.5 font-medium">Mine</th>
             <th scope="col" className="whitespace-nowrap px-1.5 font-medium">Show</th>
             <th scope="col" className="px-1 font-medium">
-              <span className="sr-only">Pin and order</span>
+              <span className="sr-only">Order</span>
             </th>
             <th scope="col" className="px-1 font-medium">
               <span className="sr-only">Actions</span>
@@ -92,15 +112,15 @@ export function AccountsTab() {
         </thead>
         <tbody>
           {rows.map((a) => {
-            const refusal = removeRefusal(s.status, a);
             return (
               <tr key={a.id} className="border-b border-line align-top last:border-0">
-                <td className="py-2 pr-2">
+                <td className="w-full max-w-0 py-2 pr-2">
                   <div className="flex min-w-0 items-start gap-2">
                     <Avatar account={a} size={24} />
                     <div className="min-w-0">
-                      <p className="truncate text-[13px] font-medium text-ink" title={a.name}>
-                        {a.name === "" ? `Account ${a.id.slice(0, 8)}` : a.name}
+                      <p className="flex items-center gap-1 text-[13px] font-medium text-ink" title={accountTitle(a)}>
+                        <span className="truncate">{accountTitle(a)}</span>
+                        {s.isPinned(a) && <Pin size={11} className="shrink-0 text-faint" aria-label="Pinned" />}
                       </p>
                       <p className="truncate text-[11px] text-faint">{settingsSubtitle(a)}</p>
                     </div>
@@ -109,9 +129,11 @@ export function AccountsTab() {
                 <td className="whitespace-nowrap px-1.5 py-2 text-secondary">{planText(a)}</td>
                 <td className="px-1.5 py-2 tabular-nums text-secondary">{a.sessions}</td>
                 <td className="whitespace-nowrap px-1.5 py-2 text-secondary">{switchedText(a)}</td>
-                <td className="whitespace-nowrap px-1.5 py-2 text-secondary">{lastLimitText(a)}</td>
-                <td className="max-w-[120px] truncate px-1.5 py-2 text-secondary" title={loginText(a)}>
-                  {loginText(a)}
+                <td className="whitespace-nowrap px-1.5 py-2 text-secondary">
+                  {liveOn ? <UsageCell state={s.liveState(a.id)} /> : lastLimitText(a)}
+                </td>
+                <td className="whitespace-nowrap px-1.5 py-2 text-secondary" title={loginText(a)}>
+                  {a.savedLogin ? (a.current ? "Active" : "Saved") : "—"}
                 </td>
                 <td className="px-1.5 py-2">
                   <MiniSwitch
@@ -131,16 +153,6 @@ export function AccountsTab() {
                 </td>
                 <td className="whitespace-nowrap px-1 py-2">
                   <div className="flex items-center">
-                    <button
-                      type="button"
-                      aria-label={s.isPinned(a) ? `Unpin ${shortTitle(a)}` : `Pin ${shortTitle(a)}`}
-                      title={s.isPinned(a) ? "Unpin" : "Pin to the top"}
-                      disabled={busy}
-                      onClick={() => void s.setPinned(a, !s.isPinned(a))}
-                      className="rounded-md p-1 text-secondary hover:bg-wash disabled:opacity-45"
-                    >
-                      {s.isPinned(a) ? <PinOff size={14} /> : <Pin size={14} />}
-                    </button>
                     <button
                       type="button"
                       aria-label={`Move ${shortTitle(a)} up`}
@@ -165,22 +177,7 @@ export function AccountsTab() {
                   <RowMenu
                     label={`Actions for ${shortTitle(a)}`}
                     disabled={busy}
-                    items={[
-                      { label: "Rename", onSelect: () => ui.openDialog({ kind: "rename", id: a.id }) },
-                      {
-                        label: "Forget login",
-                        disabled: !a.savedLogin,
-                        disabledReason: "This account has no saved login.",
-                        onSelect: () => ui.openDialog({ kind: "forget", id: a.id }),
-                      },
-                      {
-                        label: "Remove",
-                        destructive: true,
-                        disabled: refusal !== null,
-                        disabledReason: refusal ?? undefined,
-                        onSelect: () => ui.openDialog({ kind: "remove", id: a.id }),
-                      },
-                    ]}
+                    items={accountMenuItems(a, s, ui.openDialog)}
                   />
                 </td>
               </tr>
@@ -188,6 +185,7 @@ export function AccountsTab() {
           })}
         </tbody>
       </table>
+      {footer}
     </div>
   );
 }

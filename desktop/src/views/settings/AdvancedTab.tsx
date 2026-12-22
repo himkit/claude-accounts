@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Check, Copy, FileText } from "lucide-react";
+import { Check, Copy, FileText, FolderOpen } from "lucide-react";
 import { useAppStore } from "~/store";
 
 function FolderRow({ label, path }: { label: string; path: string }) {
@@ -45,13 +45,22 @@ export function AdvancedTab() {
           <FolderRow label="Saved logins and settings" path={paths.base} />
           <FolderRow label="Backups" path={paths.backups} />
           <FolderRow label="App data" path={paths.app} />
+          {s.enginePath && <FolderRow label="Engine" path={s.enginePath} />}
         </div>
       ) : (
         <p className="mt-1 text-[12px] text-secondary">
           The app has not read the folders yet. They show here after the first refresh.
         </p>
       )}
-      <div className="mt-3">
+      <div className="mt-3 flex gap-1.5">
+        <button
+          type="button"
+          disabled={!paths}
+          onClick={() => void s.openFolder("base")}
+          className="flex items-center gap-1.5 rounded-md border border-line bg-surface px-2.5 py-1 text-[12px] text-ink hover:bg-wash disabled:opacity-45"
+        >
+          <FolderOpen size={14} /> Show saved logins
+        </button>
         <button
           type="button"
           onClick={() => void s.openLog()}
@@ -76,6 +85,16 @@ export function AdvancedTab() {
           )}
         </p>
       )}
+      {st && (
+        <p className="mt-1 text-[13px] text-ink">
+          Login layout:{" "}
+          {st.layoutProblems.length === 0 ? (
+            <span style={{ color: "var(--ok)" }}>known</span>
+          ) : (
+            <span style={{ color: "var(--err)" }}>not known, switching is blocked</span>
+          )}
+        </p>
+      )}
       {st && st.layoutProblems.length > 0 && (
         <ul className="mt-2 list-disc space-y-1 pl-5 text-[12px] text-err">
           {st.layoutProblems.map((p) => (
@@ -83,6 +102,21 @@ export function AdvancedTab() {
           ))}
         </ul>
       )}
+
+      <h3 className="mt-5 text-[12px] font-semibold uppercase tracking-wide text-secondary">Repair</h3>
+      <div className="mt-1 flex items-center justify-between gap-3">
+        <p className="text-[13px] text-ink">
+          {st?.pendingRecovery ? "A switch stopped in the middle." : "No unfinished switch."}
+        </p>
+        <button
+          type="button"
+          disabled={!st?.pendingRecovery || s.busy !== null}
+          onClick={() => void s.recover()}
+          className="shrink-0 rounded-md border border-line bg-surface px-2.5 py-1 text-[12px] text-ink hover:bg-wash disabled:opacity-45"
+        >
+          Recover now
+        </button>
+      </div>
     </div>
   );
 }
