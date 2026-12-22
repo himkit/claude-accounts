@@ -1,0 +1,99 @@
+name: Desktop
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  engine-platform:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install engine dependencies
+        run: pip install -r engine/requirements.txt
+      - name: Engine platform tests
+        run: python tests/engine_platform_test.py
+      - name: Sync property test (200 cases)
+        run: python tests/sync_property_test.py 200
+
+  build:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, windows-latest]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - name: Linux system dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libssl-dev build-essential
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: desktop/src-tauri -> target
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install JS dependencies
+        working-directory: desktop
+        run: npm ci
+      - name: JS tests
+        working-directory: desktop
+        run: npm test
+      - name: JS build
+        working-directory: desktop
+        run: npm run build
+      - name: Build sidecar
+        working-directory: desktop
+        run: ./scripts/build-sidecar.sh
+      - name: Tauri build
+        working-directory: desktop
+        run: npm run tauri build
+      - name: Start the built app once (its engine must run)
+        # The window app must start, load its frontend and run its bundled engine once
+        # (status + tick): the engine creates the profiles folder in a fake HOME. Linux needs a
+        # display and a D-Bus session for the webview and the tray.
+        working-directory: desktop/src-tauri/target/release
+        run: |
+          export SMOKE="$RUNNER_TEMP/ca-smoke"
+          rm -rf "$SMOKE"; mkdir -p "$SMOKE"
+          export CLAUDE_APP_DIR="$SMOKE/app" CLAUDE_SWITCH_HOME="$SMOKE/home" CLAUDE_SWITCH_BACKUPS="$SMOKE/backups" CLAUDE_SWITCH_TEST=1
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            ./desktop.exe > "$SMOKE/out.txt" 2> "$SMOKE/err.txt" &
+          else
+            sudo apt-get install -y xvfb dbus > /dev/null
+            xvfb-run -a dbus-run-session -- ./desktop > "$SMOKE/out.txt" 2> "$SMOKE/err.txt" &
+          fi
+          for i in $(seq 1 40); do [ -d "$SMOKE/home/profiles" ] && break; sleep 1; done
+          sleep 2
+          echo "--- engine home ---"; ls -la "$SMOKE/home" || true
+          echo "--- app stderr ---"; cat "$SMOKE/err.txt" || true
+          test -d "$SMOKE/home/profiles"
+          if [ "$RUNNER_OS" = "Windows" ]; then taskkill //F //IM desktop.exe || true; else pkill -f "release/desktop" || true; fi
+      - name: Upload installers
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-${{ matrix.os }}
+          path: |
+            desktop/src-tauri/target/release/bundle/**/*.deb
+            desktop/src-tauri/target/release/bundle/**/*.AppImage
+            desktop/src-tauri/target/release/bundle/**/*-setup.exe
+            desktop/src-tauri/target/release/bundle/**/*.msi
+          if-no-files-found: error

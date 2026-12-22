@@ -4,3 +4,4 @@ build/
 *.tmp
 .claude/worktrees/
 .slim/deepwork/
+__pycache__/

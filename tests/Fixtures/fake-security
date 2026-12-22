@@ -1,0 +1,81 @@
+#!/usr/bin/python3 -I
+"""Test stand-in for /usr/bin/security: generic passwords in the JSON file $FAKE_KEYCHAIN.
+
+Supports what the engine uses: find-generic-password [-a A] -s S [-w], add-generic-password -U -a A -s S
+(-X hex | -w value), delete-generic-password [-a A] -s S, and -i (the same commands, one per stdin line).
+Exit 44 when an item is not found, like the real tool. Each run appends its argv to $FAKE_KEYCHAIN.argv,
+so tests can check that no secret went through the command line."""
+import json, os, shlex, sys
+
+DB = os.environ["FAKE_KEYCHAIN"]
+
+
+def load():
+    try:
+        with open(DB) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def save(d):
+    with open(DB, "w") as f:
+        json.dump(d, f, indent=1)
+
+
+def opts(args):
+    o, i = {}, 0
+    while i < len(args):
+        a = args[i]
+        if a in ("-a", "-s", "-X", "-w") and i + 1 < len(args):
+            o[a] = args[i + 1]; i += 2
+        else:
+            o[a] = True; i += 1
+    return o
+
+
+def run(args):
+    if not args:
+        return 1
+    cmd, o, d = args[0], opts(args[1:]), load()
+    match = [k for k in d if k.split("\x1f")[0] == o.get("-s") and ("-a" not in o or k.split("\x1f")[1] == o["-a"])]
+    if cmd == "find-generic-password":
+        if not match:
+            print("security: The specified item could not be found in the keychain.", file=sys.stderr)
+            return 44
+        if o.get("-w") is True or "-w" in o:
+            print(d[match[0]])
+        return 0
+    if cmd == "add-generic-password":
+        key = f"{o['-s']}\x1f{o['-a']}"
+        if key in d and "-U" not in o:
+            return 45
+        d[key] = bytes.fromhex(o["-X"]).decode() if "-X" in o else o["-w"]
+        save(d)
+        return 0
+    if cmd == "delete-generic-password":
+        if not match:
+            return 44
+        del d[match[0]]
+        save(d)
+        return 0
+    return 1
+
+
+def main():
+    with open(DB + ".argv", "a") as f:
+        f.write(json.dumps(sys.argv[1:]) + "\n")
+    if sys.argv[1:] == ["-i"]:
+        rc = 0
+        for line in sys.stdin:
+            if line.strip():
+                rc = run(shlex.split(line)) or rc
+        return rc
+    # find-generic-password -w prints the value; "-w" has no argument there
+    args = sys.argv[1:]
+    if args and args[0] == "find-generic-password" and args[-1] == "-w":
+        args = args[:-1] + ["-w", "1"]
+    return run(args)
+
+
+sys.exit(main())

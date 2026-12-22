@@ -32,6 +32,7 @@ for mode in light dark; do
   render --render "$OUT/panel-$mode.png" $mode
   render --render-settings accounts "$OUT/settings-accounts-$mode.png" $mode
   render --render-sync "$OUT/sync-preview-$mode.png" $mode
+  render --render-quit-sessions "$OUT/quit-sessions-$mode.png" $mode
   render --render-welcome 0 "$OUT/welcome-$mode.png" $mode
 done
 

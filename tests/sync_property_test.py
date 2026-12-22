@@ -35,7 +35,8 @@ def snapshot(sess):
 
 
 def run(env, *args) -> dict:
-    r = subprocess.run([ENGINE, *args], env=env, capture_output=True, text=True)
+    # Through the interpreter: Windows cannot execute a shebang script directly.
+    r = subprocess.run([sys.executable, "-I", ENGINE, *args], env=env, capture_output=True, text=True)
     if r.returncode != 0:
         raise AssertionError(f"engine {' '.join(args)} failed: {r.stderr.strip()}")
     return json.loads(r.stdout)
@@ -48,7 +49,12 @@ def one_case(rng, case):
         os.makedirs(sess)
         env = {"PATH": "/usr/bin:/bin", "HOME": os.path.join(tmp, "home"), "CLAUDE_APP_DIR": app,
                "CLAUDE_SWITCH_HOME": os.path.join(tmp, "sw"), "CLAUDE_SWITCH_BACKUPS": os.path.join(tmp, "bk"),
-               "CLAUDE_SWITCH_TEST": "1", "CLAUDE_INFO_PLIST": os.path.join(tmp, "none.plist")}
+               "CLAUDE_SWITCH_TEST": "1", "CLAUDE_INFO_PLIST": os.path.join(tmp, "none.plist"),
+               "CLAUDE_SWITCH_SECURITY": os.path.join(ROOT, "tests", "Fixtures", "fake-security"),
+               "FAKE_KEYCHAIN": os.path.join(tmp, "keychain.json")}
+        for _k in ("SYSTEMROOT", "USERPROFILE"):  # Windows needs these for a child process
+            if os.environ.get(_k):
+                env[_k] = os.environ[_k]
         with open(os.path.join(app, "config.json"), "w") as f:
             json.dump({}, f)
         pool = [f"local_{i:08x}-0000-0000-0000-000000000000.json" for i in range(rng.randint(2, 8))]

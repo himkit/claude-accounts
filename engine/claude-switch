@@ -6,28 +6,176 @@ signing in again, and can share sessions across accounts.
 
 Commands:
   list                        human-readable table (default when no command is given)
-  switch <account> [--force]  quit Claude, save this login, load <account>, open Claude
+  switch <account> [--force] [--cli|--no-cli]
+                              quit Claude, save this login, load <account>, open Claude
+                              (--cli: switch the claude CLI too; default: the cliOnSwitch setting)
   add [--force]               quit Claude, save this login, open Claude signed out
   sync [--dry-run]            two-way sync of session lists between "mine" accounts
   backup                      copy all session lists to ~/Backups/claude-sessions
   backups                     list backups
   restore <name>              restore a backup (the current state is backed up first)
   forget <account>            delete the saved login of an account
+  cli switch <account> [--force]  make the claude CLI use the saved CLI login of <account>
+  cli add [--force]           save the CLI login in use, then sign the CLI out on this Mac only
+  cli save                    save the CLI login in use now (the app also does it every 5 minutes)
+  cli forget <account>        delete the saved CLI login of an account
+  cli sessions                list the claude sessions in terminals (process, folder, app)
+  cli quit-sessions           ask every claude session in a terminal to quit (SIGTERM), wait up to 5 s
   recover                     finish or roll back a switch that stopped in the middle
   report [--app-setting k=v]  debug report as text, with no emails and no account IDs
-  uninstall                   remove the app, the login item and the CLI link (keeps saved logins and backups)
+  uninstall                   remove the claude-switch link (on macOS also the app and login item); keeps saved logins and backups
   help                        this text
 
 Used by the app (JSON, not documented): status, verify, save-login, tick, usage-cookies, remove, label, mine, not-mine, hide, unhide, pin, unpin, order, set, open-session, update-check, update-install
 
 <account> is a full account UUID or its first 8 characters.
-"""
-import collections, contextlib, datetime, fcntl, functools, glob, hashlib, json, os, platform, plistlib, re, shutil, sqlite3, subprocess, sys, tempfile, time
 
-HOME = os.path.expanduser("~")
-APP = os.environ.get("CLAUDE_APP_DIR", f"{HOME}/Library/Application Support/Claude")
+claude CLI logins: never type /logout in claude. It ends the login on the server, and the saved copy
+stops working too. To add an account, use `cli add`, then /login. Quit every claude session before a
+CLI switch: an open session can write its old token back. --force skips that check at your own risk.
+"""
+import collections, contextlib, datetime, functools, glob, hashlib, json, ntpath, os, platform, plistlib, re, shutil, sqlite3, stat, subprocess, sys, tempfile, time
+
+if os.name != "nt":
+    import fcntl, pwd
+
+# Text on stdout/stderr and in files is always UTF-8: the Windows locale code page
+# (cp1252, cp936, ...) cannot decode a UTF-8 config.json with non-ASCII text.
+for _stream in (sys.stdout, sys.stderr):
+    with contextlib.suppress(Exception):
+        if hasattr(_stream, "reconfigure"):
+            _stream.reconfigure(encoding="utf-8")
+
+IS_MAC = sys.platform == "darwin"
+IS_WIN = os.name == "nt"
+IS_LINUX = not IS_MAC and not IS_WIN
+PLATFORM_NAME = "macos" if IS_MAC else "windows" if IS_WIN else "linux"
+
+HOME = os.environ.get("HOME") or os.path.expanduser("~")
+
+
+def _default_app_dir():
+    if IS_MAC:
+        return f"{HOME}/Library/Application Support/Claude"
+    if IS_WIN:
+        appdata = os.environ.get("APPDATA") or os.path.join(HOME, "AppData", "Roaming")
+        return os.path.join(appdata, "Claude")
+    config = os.environ.get("XDG_CONFIG_HOME") or os.path.join(HOME, ".config")
+    return os.path.join(config, "Claude")
+
+
+def _default_base_dir():
+    if IS_MAC:
+        return f"{HOME}/Library/Application Support/Claude Account Switcher"
+    if IS_WIN:
+        appdata = os.environ.get("APPDATA") or os.path.join(HOME, "AppData", "Roaming")
+        return os.path.join(appdata, "Claude Account Switcher")
+    data = os.environ.get("XDG_DATA_HOME") or os.path.join(HOME, ".local", "share")
+    return os.path.join(data, "claude-account-switcher")
+
+
+LINUX_DESKTOP_BASENAMES = ("claude-desktop", "Claude", "claude-desktop-bin")
+LINUX_CLI_MARKERS = ("node_modules/@anthropic-ai/claude-code", "/.claude/local", "/claude-code/")
+
+
+def _linux_desktop_install_path(path):
+    """True when realpath(path) is inside a Claude desktop install (never the Claude Code CLI)."""
+    if not path:
+        return False
+    real = os.path.realpath(path).lower()
+    if real.startswith("/opt/claude"):  # /opt/claude*, /opt/Claude*
+        return True
+    if real.startswith("/usr/lib/claude-desktop"):
+        return True
+    local_desktop = os.path.join(HOME, ".local", "bin", "claude-desktop").lower()
+    return real in ("/usr/bin/claude-desktop", local_desktop)
+
+
+def _linux_cli_exe(path):
+    """True when path is the Claude Code CLI (never the desktop app)."""
+    if not path:
+        return False
+    raw = path[:-len(" (deleted)")] if path.endswith(" (deleted)") else path
+    real = os.path.realpath(raw)
+    low_raw, low_real = raw.lower(), real.lower()
+    if any(m in low_raw or m in low_real for m in LINUX_CLI_MARKERS):
+        return True
+    cli_links = (os.path.join(HOME, ".local", "bin", "claude").lower(),
+                 os.path.join(os.path.expanduser("~"), ".local", "bin", "claude").lower())
+    if low_raw in cli_links or low_real in cli_links:
+        return not _linux_desktop_install_path(real)
+    return False
+
+
+def _linux_desktop_candidate(path, name):
+    if not path or _linux_cli_exe(path):
+        return False
+    real = os.path.realpath(path)
+    if not os.path.exists(real):
+        return False
+    if name == "claude":
+        return _linux_desktop_install_path(real)
+    return True
+
+
+def _linux_default_claude_bin():
+    """Linux desktop exe: claude-desktop/Claude/claude-desktop-bin, or "claude" only inside a desktop install."""
+    dirs = []
+    for d in (os.environ.get("PATH") or "").split(os.pathsep):
+        if d and d not in dirs:
+            dirs.append(d)
+    for d in (os.path.join(HOME, ".local", "bin"), "/usr/bin", "/usr/local/bin"):
+        if d not in dirs:
+            dirs.append(d)
+    for pattern in ("/opt/*", "/usr/lib/claude-desktop*"):
+        for d in glob.glob(pattern):
+            if os.path.isdir(d) and d not in dirs:
+                dirs.append(d)
+    for name in LINUX_DESKTOP_BASENAMES + ("claude",):
+        for d in dirs:
+            p = os.path.join(d, name)
+            if os.path.isfile(p) and os.access(p, os.X_OK) and _linux_desktop_candidate(p, name):
+                return p
+    return "claude-desktop"
+
+
+def is_desktop_process(exe, comm, configured):
+    """Linux: is a process with /proc/<pid>/exe `exe` the configured Claude desktop? Matches the
+    exe realpath basename, never comm alone, and never the Claude Code CLI."""
+    if not isinstance(exe, str) or not exe:
+        return False
+    if exe.endswith(" (deleted)"):
+        exe = exe[:-len(" (deleted)")]
+    if _linux_cli_exe(exe):
+        return False
+    real = os.path.realpath(exe)
+    if not real or real == "/":
+        return False
+    cfg = configured or ""
+    cfg_base = os.path.basename(cfg.rstrip("/")) if cfg else ""
+    exe_base = os.path.basename(real)
+    same = bool(cfg) and ((os.path.realpath(cfg) == real) or (cfg_base and cfg_base == exe_base))
+    if cfg_base and not same:
+        return False
+    if exe_base == "claude":
+        return _linux_desktop_install_path(real)
+    if exe_base in LINUX_DESKTOP_BASENAMES:
+        return True
+    return bool(cfg_base and cfg_base == exe_base)
+
+
+def _default_claude_bin():
+    if IS_MAC:
+        return "/Applications/Claude.app/Contents/MacOS/Claude"
+    if IS_WIN:
+        local = os.environ.get("LOCALAPPDATA") or os.path.join(HOME, "AppData", "Local")
+        return os.path.join(local, "AnthropicClaude", "claude.exe")
+    return _linux_default_claude_bin()
+
+
+APP = os.environ.get("CLAUDE_APP_DIR", _default_app_dir())
 SESS = os.path.join(APP, "claude-code-sessions")
-BASE = os.environ.get("CLAUDE_SWITCH_HOME", f"{HOME}/Library/Application Support/Claude Account Switcher")
+BASE = os.environ.get("CLAUDE_SWITCH_HOME", _default_base_dir())
 PROFILES = os.path.join(BASE, "profiles")
 SETTINGS = os.path.join(BASE, "settings.json")
 LOG = os.path.join(BASE, "switch.log")
@@ -35,19 +183,29 @@ JOURNAL = os.path.join(BASE, "journal.json")
 LAST_STATE = os.path.join(BASE, "last-state")
 INFO_PLIST = os.environ.get("CLAUDE_INFO_PLIST", "/Applications/Claude.app/Contents/Info.plist")
 # Claude versions on which a full switch was checked by hand. Versions that pass `verify`
-# are added to settings["verifiedVersions"] automatically.
+# are added to settings["verifiedVersions"] automatically (per platform off macOS).
 TESTED_VERSIONS = ["4.23118.0"]
+VERSIONS_KEY = "verifiedVersions" if IS_MAC else f"verifiedVersions.{PLATFORM_NAME}"
 BACKUPS = os.environ.get("CLAUDE_SWITCH_BACKUPS", f"{HOME}/Backups/claude-sessions")
-OLD_LABELS = f"{HOME}/.claude/account-labels.txt"
-CLI_JSON = f"{HOME}/.claude.json"
+OLD_LABELS = os.path.join(HOME, ".claude", "account-labels.txt")
+CLI_JSON = os.path.join(HOME, ".claude.json")
+# The login of the claude CLI (README, "The claude CLI"): its tokens are in this Keychain item (account: the
+# macOS user name), its account is the "oauthAccount" key of CLI_JSON. Only the default config folder:
+# with CLAUDE_CONFIG_DIR, Claude Code uses other places.
+CLI_SERVICE = "Claude Code-credentials"
+# Saved CLI logins: one Keychain item per account under this service, never a file.
+CLI_SAVED_SERVICE = "Claude Accounts CLI"
+CLI_LOGINS = os.path.join(BASE, "cli-logins.json")  # {account: {savedAt, mode}}; no secrets
+SECURITY = os.environ.get("CLAUDE_SWITCH_SECURITY", "/usr/bin/security")
+CLI_SUPPORTED = IS_MAC  # CLI logins use the macOS Keychain; Linux and Windows have no storage for them yet
 TEST = bool(os.environ.get("CLAUDE_SWITCH_TEST"))
-CLAUDE_BIN = "/Applications/Claude.app/Contents/MacOS/Claude"
+CLAUDE_BIN = os.environ.get("CLAUDE_SWITCH_CLAUDE_BIN") or _default_claude_bin()
 BUNDLE_ID = "com.anthropic.claudefordesktop"
 REPO = os.environ.get("CLAUDE_ACCOUNTS_REPO", "himkit/claude-accounts")
 # Updates: the public GitHub API with curl (no sign-in). gh is only a fallback.
 # CLAUDE_ACCOUNTS_API is a test seam: tests point it to a file:// folder.
 API = os.environ.get("CLAUDE_ACCOUNTS_API", "https://api.github.com").rstrip("/")
-CURL = "/usr/bin/curl"
+CURL = shutil.which("curl") or ("curl.exe" if IS_WIN else "/usr/bin/curl")
 # Fallback when the API fails (rate limit: 60 requests each hour per IP with no sign-in):
 # the normal github.com release links. Also a test seam.
 WEB = os.environ.get("CLAUDE_ACCOUNTS_WEB", "https://github.com").rstrip("/")
@@ -55,7 +213,7 @@ WEB = os.environ.get("CLAUDE_ACCOUNTS_WEB", "https://github.com").rstrip("/")
 USAGE_COOKIES = ["sessionKey", "sessionKeyV3", "lastActiveOrg", "cf_clearance", "__cf_bm", "anthropic-device-id",
                  "routingHint", "__Host-ant_trusted_device"]
 CURL_PROTO = "=https,file" if "file://" in API + WEB else "=https"
-GH = os.environ.get("CLAUDE_SWITCH_GH") or shutil.which("gh", path="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin") or "gh"
+GH = os.environ.get("CLAUDE_SWITCH_GH") or shutil.which("gh") or "gh"
 
 LOGIN_FILES = ["Cookies", "Cookies-journal"]
 LOGIN_DIRS = ["Local Storage", "Session Storage", "IndexedDB", "WebStorage"]
@@ -67,10 +225,11 @@ CONFIG_KEYS = ["oauth:tokenCacheV2", "lastKnownAccountUuid", "oauth:tokenCache",
 DEFAULTS = {"syncOnSwitch": False, "autoSaveLogins": True, "dailyBackup": True,
             "backupKeep": 7, "showNameInMenuBar": True, "hidden": [], "labels": {},
             "owned": [], "syncConfirmed": False, "order": [], "pinned": [],
-            "liveUsage": False}
+            "liveUsage": False, "cliOnSwitch": False}
 LIST_KEYS = ("hidden", "labels", "owned", "order", "pinned")
 
-os.umask(0o077)
+if os.name != "nt":
+    os.umask(0o077)  # Windows has no umask: profiles under %APPDATA% inherit the user's private ACL
 os.makedirs(PROFILES, exist_ok=True)
 
 
@@ -84,11 +243,132 @@ class Busy(Fail):
 
 # ---------- small helpers ----------
 
+def long_path(path):
+    """Windows extended-length path (\\\\?\\...) when the path is long; other platforms unchanged."""
+    if not IS_WIN or not path:
+        return path
+    p = os.path.abspath(path)
+    if len(p) < 240 or p.startswith("\\\\?\\"):
+        return path
+    if p.startswith("\\\\"):
+        return "\\\\?\\UNC\\" + p[2:]
+    return "\\\\?\\" + p
+
+
+def _make_writable(path):
+    try:
+        mode = os.stat(path).st_mode
+        if stat.S_ISDIR(mode):
+            os.chmod(path, mode | stat.S_IRWXU)
+        else:
+            os.chmod(path, mode | stat.S_IRUSR | stat.S_IWUSR | stat.S_IREAD | stat.S_IWRITE)
+    except OSError:
+        pass
+
+
+def _make_tree_writable(path):
+    _make_writable(path)
+    for dp, dns, fns in os.walk(path):
+        for name in dns + fns:
+            _make_writable(os.path.join(dp, name))
+
+
+def _rmtree_onerror(func, path, exc_info):
+    _make_writable(path)
+    func(path)
+
+
+def remove_path(path):
+    """Delete a file, link or folder. Retries on Windows locks (AV, indexers, Claude), clears a
+    read-only bit, then raises Fail rather than leaving a silent half delete."""
+    p = long_path(path)
+    if not os.path.lexists(p):
+        return
+
+    def once():
+        if os.path.isdir(p) and not os.path.islink(p):
+            if os.path.lexists(p):
+                shutil.rmtree(p, onerror=_rmtree_onerror)
+        elif os.path.lexists(p):
+            os.unlink(p)
+
+    for i in range(6):
+        try:
+            once()
+            return
+        except FileNotFoundError:
+            return
+        except OSError:
+            time.sleep(min(1.0, 0.05 * (2 ** i)))
+    if os.path.isdir(p) and not os.path.islink(p):
+        _make_tree_writable(p)
+    else:
+        _make_writable(p)
+    try:
+        once()
+    except FileNotFoundError:
+        return
+    except OSError as e:
+        raise Fail(f"Cannot remove {path}: {e}")
+
+
+def copy_file(src, dst, preserve=True):
+    """Copy one file, retrying on Windows sharing violations, then Fail."""
+    s, d = long_path(src), long_path(dst)
+    copy = shutil.copy2 if preserve else shutil.copyfile
+
+    def once():
+        if os.path.isdir(d) and not os.path.islink(d):
+            remove_path(d)
+        copy(s, d)
+
+    last = None
+    for i in range(5):
+        try:
+            once()
+            return
+        except OSError as e:
+            if isinstance(e, FileNotFoundError):
+                raise Fail(f"Cannot copy {src} to {dst}: {e}")
+            last = e
+            time.sleep(min(1.0, 0.05 * (2 ** i)))
+    try:
+        _make_writable(d)
+        once()
+    except OSError as e:
+        raise Fail(f"Cannot copy {src} to {dst}: {e}")
+
+
+def replace_path(src, dst, what="Replace file"):
+    """os.replace with retries: on Windows a concurrent reader (status) may hold the file."""
+    s, d = long_path(src), long_path(dst)
+    for i in range(6):
+        try:
+            os.replace(s, d)
+            return
+        except OSError:
+            time.sleep(min(1.0, 0.05 * (2 ** i)))
+    with contextlib.suppress(OSError):
+        _make_writable(d)
+    try:
+        os.replace(s, d)
+    except OSError as e:
+        raise Fail(f"{what}: {e}")
+
+
+def sqlite_uri(path, query):
+    """file: URI of a SQLite database. Windows needs an absolute file:///C:/... URI."""
+    if IS_WIN:
+        from pathlib import Path
+        return Path(path).as_uri() + "?" + query
+    return f"file:{path}?{query}"
+
+
 def log(msg):
     try:
         if os.path.exists(LOG) and os.path.getsize(LOG) > 1_000_000:
             os.replace(LOG, LOG + ".1")
-        with open(LOG, "a") as f:
+        with open(LOG, "a", encoding="utf-8", errors="replace") as f:
             f.write(f"{datetime.datetime.now():%F %T} {msg}\n")
     except OSError:
         pass
@@ -96,17 +376,20 @@ def log(msg):
 
 def read_json(path, default=None):
     try:
-        with open(path) as f:
+        with open(long_path(path), encoding="utf-8") as f:
             return json.load(f)
     except (OSError, ValueError):
         return default
 
 
-def write_json(path, data):
+def write_json(path, data, fsync=False):
     tmp = path + ".tmp"
-    with open(tmp, "w") as f:
+    with open(long_path(tmp), "w", encoding="utf-8") as f:
         json.dump(data, f, indent=2)
-    os.replace(tmp, path)
+        if fsync:
+            f.flush()
+            os.fsync(f.fileno())
+    replace_path(tmp, path, what=f"Cannot write {path}")
 
 
 def settings():
@@ -122,10 +405,11 @@ def settings():
     s["order"] = list(s.get("order") or [])
     s["pinned"] = list(s.get("pinned") or [])
     if os.path.exists(OLD_LABELS) and not s.get("importedV1Labels"):  # names from version 1
-        for line in open(OLD_LABELS):
-            p = line.rstrip("\n").split(" ", 1)
-            if len(p) == 2 and p[1].strip():
-                s["labels"].setdefault(p[0], p[1].strip())
+        with open(OLD_LABELS, encoding="utf-8", errors="replace") as old:
+            for line in old:
+                p = line.rstrip("\n").split(" ", 1)
+                if len(p) == 2 and p[1].strip():
+                    s["labels"].setdefault(p[0], p[1].strip())
         s["importedV1Labels"] = True
         write_json(SETTINGS, s)
     return s
@@ -135,9 +419,35 @@ def save_settings(s):
     write_json(SETTINGS, s)
 
 
+def real_home():
+    """The user's real home folder (test mode must not run against it)."""
+    if IS_WIN:
+        try:
+            import ctypes
+            buf = ctypes.create_unicode_buffer(1024)
+            shell32 = ctypes.WinDLL("shell32", use_last_error=True)
+            shell32.SHGetFolderPathW.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p,
+                                                 ctypes.c_uint, ctypes.c_wchar_p]
+            shell32.SHGetFolderPathW.restype = ctypes.c_long
+            if shell32.SHGetFolderPathW(None, 0x28, None, 0, buf) == 0 and buf.value:  # CSIDL_PROFILE
+                return buf.value
+        except Exception:
+            pass
+        user = os.environ.get("USERNAME")
+        if user:
+            return os.path.join(os.environ.get("SystemDrive", "C:"), "Users", user)
+        return os.path.expanduser("~")
+    import pwd
+    return pwd.getpwuid(os.getuid()).pw_dir
+
+
+def _lock_file():
+    return os.path.join(BASE, "lock")
+
+
 @contextlib.contextmanager
-def lock():
-    f = open(os.path.join(BASE, "lock"), "w")
+def _lock_posix():
+    f = open(_lock_file(), "w")
     try:
         fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
@@ -149,10 +459,39 @@ def lock():
         f.close()
 
 
-def lock_held():
-    """True while another engine process holds the lock (a switch is running now)."""
+@contextlib.contextmanager
+def _lock_windows():
+    import msvcrt
+    fd = None
     try:
-        with open(os.path.join(BASE, "lock"), "w") as f:
+        # No truncate: open(O_RDWR|O_CREAT), lock one byte at offset 0.
+        fd = os.open(_lock_file(), os.O_RDWR | os.O_CREAT | getattr(os, "O_BINARY", 0), 0o600)
+        if os.fstat(fd).st_size < 1:
+            os.write(fd, b"\0")
+        os.lseek(fd, 0, os.SEEK_SET)
+        msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+    except OSError:
+        if fd is not None:
+            with contextlib.suppress(OSError):
+                os.close(fd)
+        raise Busy("Another switch is running. Wait for it to finish.")
+    try:
+        yield
+    finally:
+        with contextlib.suppress(OSError):
+            os.lseek(fd, 0, os.SEEK_SET)
+            msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+        with contextlib.suppress(OSError):
+            os.close(fd)
+
+
+def lock():
+    return _lock_windows() if IS_WIN else _lock_posix()
+
+
+def _lock_held_posix():
+    try:
+        with open(_lock_file(), "w") as f:
             fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
             fcntl.flock(f, fcntl.LOCK_UN)
         return False
@@ -160,20 +499,64 @@ def lock_held():
         return True
 
 
+def _lock_held_windows():
+    import msvcrt
+    try:
+        fd = os.open(_lock_file(), os.O_RDWR | os.O_CREAT | getattr(os, "O_BINARY", 0), 0o600)
+    except OSError:
+        return False
+    try:
+        if os.fstat(fd).st_size < 1:
+            os.write(fd, b"\0")
+        os.lseek(fd, 0, os.SEEK_SET)
+        try:
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+        except OSError:
+            return True
+        with contextlib.suppress(OSError):
+            msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+        return False
+    finally:
+        with contextlib.suppress(OSError):
+            os.close(fd)
+
+
+def lock_held():
+    """True while another engine process holds the lock (a switch is running now)."""
+    try:
+        return _lock_held_windows() if IS_WIN else _lock_held_posix()
+    except OSError:
+        return False
+
+
+def _valid_account_name(name):
+    """True for an account folder name, false for staging/work folders (acc.tmp, acc.old, tmp, update)."""
+    return (bool(name) and not name.startswith(".") and not name.endswith((".tmp", ".old"))
+            and name not in ("tmp", "update"))
+
+
+def profile_names():
+    """Account folders in PROFILES, without hidden or staging/work folders."""
+    try:
+        return [p for p in os.listdir(PROFILES) if _valid_account_name(p)]
+    except OSError:
+        return []
+
+
 def account_dirs():
     """{account: [org folders]} from the session store."""
     out = {}
     for d in glob.glob(os.path.join(SESS, "*", "*")):
         if os.path.isdir(d):
-            out.setdefault(os.path.basename(os.path.dirname(d)), []).append(d)
+            acc = os.path.basename(os.path.dirname(d))
+            if _valid_account_name(acc):
+                out.setdefault(acc, []).append(d)
     return out
 
 
 def known_accounts():
-    ids = set(account_dirs()) | {p for p in os.listdir(PROFILES) if not p.startswith(".")}
-    cur = current_account()
-    if cur:
-        ids.add(cur)
+    ids = set(account_dirs()) | set(profile_names()) | set(cli_logins())
+    ids |= {a for a in (current_account(), cli_current()) if a}
     return ids
 
 
@@ -203,7 +586,7 @@ def checkpoint(step, **extra):
     j = read_json(JOURNAL, {}) or {}
     j.update(extra)
     j["step"], j["at"] = step, time.time()
-    write_json(JOURNAL, j)
+    write_json(JOURNAL, j, fsync=True)
     log(f"journal: {j.get('op')} {step}")
     crash_point(step)
 
@@ -218,13 +601,13 @@ def require_no_pending():
 
 
 def end_journal():
-    with contextlib.suppress(FileNotFoundError):
-        os.remove(JOURNAL)
+    """Remove the journal; retries on Windows locks and does nothing when it is already gone."""
+    remove_path(JOURNAL)
 
 
 # ---------- version and layout guard ----------
 
-def claude_version():
+def _macos_claude_version():
     try:
         with open(INFO_PLIST, "rb") as f:
             return plistlib.load(f).get("CFBundleShortVersionString", "")
@@ -232,8 +615,79 @@ def claude_version():
         return ""
 
 
+def _windows_file_version(exe):
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class VS_FIXEDFILEINFO(ctypes.Structure):
+            _fields_ = [("dwSignature", wintypes.DWORD), ("dwStrucVersion", wintypes.DWORD),
+                        ("dwFileVersionMS", wintypes.DWORD), ("dwFileVersionLS", wintypes.DWORD),
+                        ("dwProductVersionMS", wintypes.DWORD), ("dwProductVersionLS", wintypes.DWORD),
+                        ("dwFileFlagsMask", wintypes.DWORD), ("dwFileFlags", wintypes.DWORD),
+                        ("dwFileOS", wintypes.DWORD), ("dwFileType", wintypes.DWORD),
+                        ("dwFileSubtype", wintypes.DWORD), ("dwFileDateMS", wintypes.DWORD),
+                        ("dwFileDateLS", wintypes.DWORD)]
+
+        version = ctypes.WinDLL("version")
+        version.GetFileVersionInfoSizeW.argtypes = [wintypes.LPCWSTR, ctypes.c_void_p]
+        version.GetFileVersionInfoSizeW.restype = wintypes.DWORD
+        version.GetFileVersionInfoW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p]
+        version.GetFileVersionInfoW.restype = wintypes.BOOL
+        version.VerQueryValueW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR,
+                                           ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(wintypes.UINT)]
+        version.VerQueryValueW.restype = wintypes.BOOL
+        size = version.GetFileVersionInfoSizeW(exe, None)
+        if not size:
+            return ""
+        buf = ctypes.create_string_buffer(size)
+        buf_ptr = ctypes.cast(buf, ctypes.c_void_p)
+        if not version.GetFileVersionInfoW(exe, 0, size, buf_ptr):
+            return ""
+        ptr = ctypes.c_void_p()
+        length = wintypes.UINT()
+        if not version.VerQueryValueW(buf_ptr, "\\", ctypes.byref(ptr), ctypes.byref(length)) or not ptr.value:
+            return ""
+        info = ctypes.cast(ptr, ctypes.POINTER(VS_FIXEDFILEINFO)).contents
+        ms, ls = info.dwProductVersionMS, info.dwProductVersionLS
+        if not ms and not ls:
+            ms, ls = info.dwFileVersionMS, info.dwFileVersionLS
+        if not ms and not ls:
+            return ""
+        return f"{ms >> 16}.{ms & 0xFFFF}.{ls >> 16}.{ls & 0xFFFF}"
+    except Exception:
+        return ""
+
+
+def _windows_claude_version():
+    exe = CLAUDE_BIN
+    if exe and os.path.isfile(exe) and exe.lower().endswith(".exe"):
+        return _windows_file_version(exe) or "unknown"
+    return "unknown"
+
+
+def _linux_claude_version():
+    if shutil.which("dpkg-query"):
+        try:
+            r = subprocess.run(["dpkg-query", "-W", "-f=${Version}", "claude-desktop"],
+                               capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10)
+            if r.returncode == 0 and r.stdout.strip():
+                return r.stdout.strip()
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    return "unknown"
+
+
+def claude_version():
+    if IS_MAC:
+        return _macos_claude_version()
+    if IS_WIN:
+        return _windows_claude_version()
+    return _linux_claude_version()
+
+
 def tested_versions(s=None):
-    return sorted(set(TESTED_VERSIONS) | set((s or settings()).get("verifiedVersions") or []))
+    return sorted(set(TESTED_VERSIONS) | set((s or settings()).get(VERSIONS_KEY) or []))
 
 
 def layout_problems():
@@ -250,7 +704,7 @@ def layout_problems():
     cookies = os.path.join(APP, "Cookies")
     if os.path.exists(cookies):
         try:
-            con = sqlite3.connect(f"file:{cookies}?immutable=1", uri=True)
+            con = sqlite3.connect(sqlite_uri(cookies, "immutable=1"), uri=True)
             cols = {r[1] for r in con.execute("pragma table_info(cookies)")}
             con.close()
             if not {"host_key", "name"} <= cols:
@@ -283,30 +737,224 @@ def current_account():
     return (read_json(os.path.join(APP, "config.json"), {}) or {}).get("lastKnownAccountUuid") or ""
 
 
+def _macos_claude_running():
+    out = subprocess.run(["ps", "-axo", "comm"], capture_output=True, text=True,
+                         encoding="utf-8", errors="replace").stdout
+    return CLAUDE_BIN in out.splitlines()
+
+
+def _linux_claude_pids():
+    """Linux desktop PIDs from /proc/<pid>/exe; comm is never trusted (the Code CLI is also "claude")."""
+    pids = []
+    try:
+        entries = os.listdir("/proc")
+    except OSError:
+        return pids
+    for entry in entries:
+        if not entry.isdigit():
+            continue
+        pid = int(entry)
+        try:
+            exe = os.readlink(f"/proc/{pid}/exe")
+        except OSError:
+            continue
+        try:
+            with open(f"/proc/{pid}/comm", encoding="utf-8", errors="replace") as f:
+                comm = f.read().strip()
+        except OSError:
+            comm = ""
+        if is_desktop_process(exe, comm, CLAUDE_BIN):
+            pids.append(pid)
+    return pids
+
+
+def _linux_claude_running():
+    return bool(_linux_claude_pids())
+
+
+def _windows_claude_image():
+    name = os.path.basename(CLAUDE_BIN).strip() or "Claude.exe"
+    return name if name.lower().endswith(".exe") else name + ".exe"
+
+
+# Folders of the Claude Code CLI on Windows: the native installer, npm, the old local install, WinGet.
+WINDOWS_CLI_MARKERS = ("\\.local\\bin\\", "\\.local\\share\\claude\\", "\\node_modules\\@anthropic-ai\\",
+                       "\\.claude\\local\\", "\\winget\\packages\\anthropic.claudecode", "\\winget\\links\\")
+
+
+def windows_process_kind(exe, configured, app):
+    """What a claude.exe process is, from its full path: "desktop", "cli" (also the Claude Code copies that
+    the desktop app keeps in its data folder `app`) or "unknown". The desktop app and the CLI are both
+    named claude.exe, so the name alone never decides. Pure, so every platform can test it."""
+    if not exe:
+        return "unknown"
+    norm = lambda p: ntpath.normcase(ntpath.normpath(p))
+    path = norm(exe)
+    if path.startswith(norm(app) + "\\"):
+        return "cli"
+    folder = norm(ntpath.dirname(configured)) if ntpath.dirname(configured) else ""
+    if folder and path.startswith(folder + "\\"):  # also the app-<version> folders below it
+        return "desktop"
+    if any(m in path for m in WINDOWS_CLI_MARKERS):
+        return "cli"
+    if "\\anthropicclaude\\" in path or "\\windowsapps\\claude_" in path:
+        return "desktop"
+    return "unknown"
+
+
+def _windows_processes(image):
+    """[(pid, full path)] of the processes named `image`; the path is "" when Windows does not tell it."""
+    import ctypes
+    from ctypes import wintypes
+
+    class Entry(ctypes.Structure):  # PROCESSENTRY32W
+        _fields_ = [("dwSize", wintypes.DWORD), ("cntUsage", wintypes.DWORD), ("th32ProcessID", wintypes.DWORD),
+                    ("th32DefaultHeapID", ctypes.c_size_t), ("th32ModuleID", wintypes.DWORD),
+                    ("cntThreads", wintypes.DWORD), ("th32ParentProcessID", wintypes.DWORD),
+                    ("pcPriClassBase", wintypes.LONG), ("dwFlags", wintypes.DWORD),
+                    ("szExeFile", wintypes.WCHAR * 260)]
+
+    k = ctypes.WinDLL("kernel32", use_last_error=True)
+    k.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+    k.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+    k.Process32FirstW.argtypes = k.Process32NextW.argtypes = [wintypes.HANDLE, ctypes.POINTER(Entry)]
+    k.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    k.OpenProcess.restype = wintypes.HANDLE
+    k.QueryFullProcessImageNameW.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR,
+                                             ctypes.POINTER(wintypes.DWORD)]
+    k.CloseHandle.argtypes = [wintypes.HANDLE]
+
+    def path_of(pid):
+        h = k.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not h:  # 87 = ERROR_INVALID_PARAMETER: the process has ended since the snapshot
+            return None if ctypes.get_last_error() == 87 else ""
+        try:
+            buf, size = ctypes.create_unicode_buffer(32768), wintypes.DWORD(32768)
+            return buf.value if k.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(size)) else ""
+        finally:
+            k.CloseHandle(h)
+
+    snap = k.CreateToolhelp32Snapshot(0x2, 0)  # TH32CS_SNAPPROCESS
+    if snap is None or snap == ctypes.c_void_p(-1).value:
+        raise Fail("Cannot list the running programs. Nothing was changed.")
+    try:
+        out, entry = [], Entry()
+        entry.dwSize = ctypes.sizeof(Entry)
+        more = k.Process32FirstW(snap, ctypes.byref(entry))
+        while more:
+            if entry.szExeFile.lower() == image.lower():
+                path = path_of(entry.th32ProcessID)
+                if path is not None:
+                    out.append((entry.th32ProcessID, path))
+            more = k.Process32NextW(snap, ctypes.byref(entry))
+        return out
+    finally:
+        k.CloseHandle(snap)
+
+
+def _windows_claude_processes(kind):
+    return [(pid, exe) for pid, exe in _windows_processes(_windows_claude_image())
+            if windows_process_kind(exe, CLAUDE_BIN, APP) == kind]
+
+
+def _windows_claude_running():
+    return bool(_windows_claude_processes("desktop"))
+
+
+def _windows_refuse_unknown():
+    """Stop when a claude.exe runs that is neither the known desktop app nor the CLI: quitting it could end
+    the user's work, and changing files while it runs is not safe if it is the desktop app."""
+    unknown = _windows_claude_processes("unknown")
+    if unknown:
+        where = ", ".join(sorted({exe or f"process {pid}" for pid, exe in unknown}))
+        raise Fail(f"A claude.exe that this app does not know is running: {where}. Quit it, then try again. "
+                   "Nothing was changed.")
+
+
 def claude_running():
     if TEST:
         return os.path.exists(os.path.join(APP, ".running"))
-    out = subprocess.run(["ps", "-axo", "comm"], capture_output=True, text=True).stdout
-    return CLAUDE_BIN in out.splitlines()
+    if IS_MAC:
+        return _macos_claude_running()
+    if IS_WIN:
+        return _windows_claude_running()
+    return _linux_claude_running()
 
 
 QUIT_WAIT = 90  # seconds; Claude may ask the user to confirm the quit
 
 
-def quit_claude():
-    if TEST and os.environ.get("CLAUDE_SWITCH_QUIT_FAIL"):
-        raise Fail("Claude did not quit (test).")
-    if TEST or not claude_running():
-        return
+def _did_not_quit():
+    return Fail(f"Claude did not quit within {QUIT_WAIT} seconds. Claude may be asking you to confirm the quit, "
+                "or a task is still running in it (for example, a command started from Claude itself). "
+                "Answer Claude's dialog or finish the task, then switch again. Nothing was changed.")
+
+
+def _quit_macos():
     subprocess.run(["osascript", "-e", f'tell application id "{BUNDLE_ID}" to quit'], capture_output=True)
     for _ in range(QUIT_WAIT * 2):
         if not claude_running():
             time.sleep(1)
             return
         time.sleep(0.5)
-    raise Fail(f"Claude did not quit within {QUIT_WAIT} seconds. Claude may be asking you to confirm the quit, "
-               "or a task is still running in it (for example, a command started from Claude itself). "
-               "Answer Claude's dialog or finish the task, then switch again. Nothing was changed.")
+    raise _did_not_quit()
+
+
+def _quit_linux():
+    import signal
+    for pid in _linux_claude_pids():
+        with contextlib.suppress(OSError):
+            os.kill(pid, signal.SIGTERM)
+    for _ in range(QUIT_WAIT * 2):
+        if not claude_running():
+            time.sleep(1)
+            return
+        time.sleep(0.5)
+    for pid in _linux_claude_pids():  # still running after QUIT_WAIT: SIGKILL
+        with contextlib.suppress(OSError):
+            os.kill(pid, signal.SIGKILL)
+    for _ in range(40):
+        if not claude_running():
+            return
+        time.sleep(0.5)
+    raise _did_not_quit()
+
+
+def _quit_windows():
+    def kill(*flags):  # by process ID: the CLI has the same image name and must keep running
+        pids = [a for pid, _ in _windows_claude_processes("desktop") for a in ("/PID", str(pid))]
+        if pids:
+            subprocess.run(["taskkill", *flags, *pids], capture_output=True)
+
+    kill()
+    for _ in range(QUIT_WAIT * 2):
+        if not claude_running():
+            time.sleep(1)
+            return
+        time.sleep(0.5)
+    kill("/F")
+    for _ in range(40):
+        if not claude_running():
+            return
+        time.sleep(0.5)
+    raise _did_not_quit()
+
+
+def quit_claude():
+    if TEST and os.environ.get("CLAUDE_SWITCH_QUIT_FAIL"):
+        raise Fail("Claude did not quit (test).")
+    if TEST:
+        return
+    if IS_WIN:
+        _windows_refuse_unknown()
+    if not claude_running():
+        return
+    if IS_MAC:
+        _quit_macos()
+    elif IS_WIN:
+        _quit_windows()
+    else:
+        _quit_linux()
 
 
 def quit_or_cancel():
@@ -319,17 +967,28 @@ def quit_or_cancel():
         raise
 
 
+def _spawn_detached(cmd):
+    """Start a launcher without inheriting the engine's stdio pipes and without waiting for it."""
+    subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                     start_new_session=True, close_fds=True)
+
+
 def open_claude(url=None):
     if TEST:
         return
-    subprocess.run(["open", url] if url else ["open", "-b", BUNDLE_ID])
+    if IS_MAC:
+        _spawn_detached(["open", url] if url else ["open", "-b", BUNDLE_ID])
+    elif IS_WIN:
+        getattr(os, "startfile")(url or "claude://")
+    else:
+        _spawn_detached(["xdg-open", url or "claude://"])
 
 
 def cookie_has_session(path):
     if not os.path.exists(path):
         return False
     try:
-        con = sqlite3.connect(f"file:{path}?immutable=1", uri=True)
+        con = sqlite3.connect(sqlite_uri(path, "immutable=1"), uri=True)
         n = con.execute("select count(*) from cookies where host_key like '%claude.ai' and name='sessionKey'").fetchone()[0]
         con.close()
         return n > 0
@@ -344,55 +1003,111 @@ def has_login(app=APP):
 
 # ---------- saving and loading a login ----------
 
+def _copytree(src, dest, ignore_lock=True, attempts=3):
+    """Copy a folder tree with dirs_exist_ok and a few retries on Windows locks."""
+    last = None
+    for i in range(attempts):
+        try:
+            shutil.copytree(long_path(src), long_path(dest), symlinks=True,
+                            ignore=shutil.ignore_patterns("LOCK") if ignore_lock else None,
+                            ignore_dangling_symlinks=True, dirs_exist_ok=True)
+            return
+        except (OSError, shutil.Error) as e:
+            last = e
+            time.sleep(0.1 * (i + 1))
+    raise last
+
+
 def save_login(dest, mode):
     """Copy the login of the desktop app into folder `dest`. mode: switch | auto | signin."""
     live = mode in ("auto", "signin")  # Claude may be running
     tmp = dest + ".tmp"
-    shutil.rmtree(tmp, ignore_errors=True)
-    os.makedirs(tmp)
-    for f in LOGIN_FILES:
-        src = os.path.join(APP, f)
-        if not os.path.exists(src):
-            continue
-        if live and f == "Cookies":  # consistent copy while Claude writes to it
-            s = sqlite3.connect(f"file:{src}?mode=ro", uri=True)
-            d = sqlite3.connect(os.path.join(tmp, f))
-            s.backup(d)
-            d.close(); s.close()
-        elif not (live and f.endswith("-journal")):
-            shutil.copy2(src, tmp)
-    for d in LOGIN_DIRS:
-        src = os.path.join(APP, d)
-        if os.path.isdir(src):
-            shutil.copytree(src, os.path.join(tmp, d), symlinks=True,
-                            ignore=shutil.ignore_patterns("LOCK"), ignore_dangling_symlinks=True,
-                            dirs_exist_ok=True)
-    cfg = read_json(os.path.join(APP, "config.json"), {}) or {}
-    write_json(os.path.join(tmp, "config-keys.json"), {k: cfg[k] for k in CONFIG_KEYS if k in cfg})
-    write_json(os.path.join(tmp, "meta.json"), {"savedAt": time.time(), "mode": mode})
-    shutil.rmtree(dest, ignore_errors=True)
-    os.replace(tmp, dest)
+    with contextlib.suppress(Fail):
+        remove_path(tmp)
+    os.makedirs(long_path(tmp), exist_ok=True)
+    try:
+        for f in LOGIN_FILES:
+            src = os.path.join(APP, f)
+            if not os.path.exists(src):
+                continue
+            if live and f == "Cookies":  # consistent copy while Claude writes to it
+                s = sqlite3.connect(sqlite_uri(src, "mode=ro"), uri=True)
+                d = sqlite3.connect(os.path.join(tmp, f))
+                s.backup(d)
+                d.close(); s.close()
+            elif not (live and f.endswith("-journal")):
+                copy_file(src, os.path.join(tmp, f))
+        for d in LOGIN_DIRS:
+            src = os.path.join(APP, d)
+            if os.path.isdir(src):
+                _copytree(src, os.path.join(tmp, d), ignore_lock=True)
+        cfg = read_json(os.path.join(APP, "config.json"), {}) or {}
+        write_json(os.path.join(tmp, "config-keys.json"), {k: cfg[k] for k in CONFIG_KEYS if k in cfg})
+        write_json(os.path.join(tmp, "meta.json"), {"savedAt": time.time(), "mode": mode})
+    except (OSError, shutil.Error, sqlite3.Error, Fail) as e:
+        with contextlib.suppress(Fail):
+            remove_path(tmp)
+        if isinstance(e, Fail):
+            raise
+        raise Fail(f"Could not save the login. Nothing was changed: {e}")
+    old = dest + ".old"
+    with contextlib.suppress(Fail):
+        remove_path(old)
+    moved_old = False
+    if os.path.lexists(dest):
+        try:
+            replace_path(dest, old, what="Cannot move the old login aside")
+            moved_old = True
+        except Fail:
+            with contextlib.suppress(Fail):
+                remove_path(tmp)
+            raise
+    try:
+        replace_path(tmp, dest, what="Cannot store the saved login")
+    except Fail:
+        if moved_old and not os.path.lexists(dest):
+            with contextlib.suppress(Fail):
+                replace_path(old, dest)
+        with contextlib.suppress(Fail):
+            remove_path(tmp)
+        raise
+    if moved_old:
+        try:
+            remove_path(old)
+        except Fail as e:
+            log(f"could not remove the old login folder {old}: {e}")
 
 
 def load_login(src):
     """Replace the login of the desktop app with the one in `src` (None = signed out)."""
+    path = long_path(os.path.join(APP, "config.json"))
+    # Parse config.json BEFORE deleting anything: a config the engine cannot read must not be
+    # replaced with an empty one (recover() rolls back through here, without guard()).
+    cfg = {}
+    if os.path.exists(path):
+        try:
+            with open(path, encoding="utf-8") as f:
+                cfg = json.load(f)
+        except (OSError, ValueError) as e:
+            raise Fail(f"Claude's config.json cannot be read ({e}). Nothing was changed.")
+        if not isinstance(cfg, dict):
+            raise Fail("Claude's config.json is not a JSON object. Nothing was changed.")
     for f in LOGIN_FILES:
-        with contextlib.suppress(FileNotFoundError):
-            os.remove(os.path.join(APP, f))
+        remove_path(os.path.join(APP, f))
     for d in LOGIN_DIRS:
-        shutil.rmtree(os.path.join(APP, d), ignore_errors=True)
+        remove_path(os.path.join(APP, d))
     crash_point("mid-load")
     keys = {}
     if src:
         for f in LOGIN_FILES:
             if os.path.exists(os.path.join(src, f)):
-                shutil.copy2(os.path.join(src, f), APP)
+                copy_file(os.path.join(src, f), os.path.join(APP, f))
         for d in LOGIN_DIRS:
             if os.path.isdir(os.path.join(src, d)):
-                shutil.copytree(os.path.join(src, d), os.path.join(APP, d), symlinks=True)
+                _copytree(os.path.join(src, d), os.path.join(APP, d), ignore_lock=False)
         keys = read_json(os.path.join(src, "config-keys.json"), {}) or {}
-    path = os.path.join(APP, "config.json")
-    cfg = read_json(path, {}) or {}
+        if not isinstance(keys, dict):
+            raise Fail("The saved login has invalid config keys.")
     for k in CONFIG_KEYS:
         cfg.pop(k, None)
     cfg.update(keys)
@@ -412,6 +1127,344 @@ def save_current(mode="switch"):
         log(f"no login to save (current={cur or '-'})")
     if mode == "switch":  # exact copy of the state before a change, for recovery
         save_login(LAST_STATE, "switch")
+
+
+# ---------- the claude CLI login ----------
+#
+# The server renews a CLI token every few hours and the old refresh token dies at once. A dead
+# copy put back makes the server lock out that whole login, so: save the login in use before
+# every change, never change it while claude runs in a terminal, and never send /logout.
+
+CLI_UNSUPPORTED = "Switching the claude CLI login works only on macOS in this version."
+
+
+def require_cli():
+    if not CLI_SUPPORTED:
+        raise Fail(CLI_UNSUPPORTED)
+
+
+SECURITY_LINE_MAX = 4000  # `security -i` cuts longer lines
+
+
+def security():
+    """The security tool. A test run must give a fake one: the real Keychain is off limits there."""
+    if TEST and not os.environ.get("CLAUDE_SWITCH_SECURITY"):
+        raise Fail("Test run without CLAUDE_SWITCH_SECURITY: the real Keychain is not used in tests.")
+    return SECURITY
+
+
+def kc_get(service, account):
+    """The value of a generic password in the login keychain, or None when there is none."""
+    r = subprocess.run([security(), "find-generic-password", "-a", account, "-s", service, "-w"],
+                       capture_output=True, text=True, timeout=30)
+    if r.returncode == 44:
+        return None
+    if r.returncode != 0:
+        raise Fail(f'Cannot read the Keychain item "{service}": {r.stderr.strip() or r.returncode}')
+    out = r.stdout.rstrip("\n")
+    if re.fullmatch(r"(?:[0-9a-f]{2})+", out):  # security prints a value with special characters as hex
+        with contextlib.suppress(ValueError, UnicodeDecodeError):
+            out = bytes.fromhex(out).decode()
+    return out
+
+
+def kc_set(service, account, value):
+    hexv = value.encode().hex()
+    q = lambda v: '"' + v.replace("\\", "\\\\").replace('"', '\\"') + '"'
+    line = f"add-generic-password -U -a {q(account)} -s {q(service)} -X {hexv}\n"
+    if len(line) <= SECURITY_LINE_MAX:  # on stdin, the secret stays off the process list
+        r = subprocess.run([security(), "-i"], input=line, capture_output=True, text=True, timeout=30)
+    else:  # as Claude Code itself writes it
+        r = subprocess.run([security(), "add-generic-password", "-U", "-a", account, "-s", service, "-X", hexv],
+                           capture_output=True, text=True, timeout=30)
+    if r.returncode != 0 or kc_get(service, account) != value:  # security -i can exit 0 after an error
+        raise Fail(f'Cannot write the Keychain item "{service}": {r.stderr.strip() or "the value did not stay"}')
+
+
+def kc_delete(service, account):
+    subprocess.run([security(), "delete-generic-password", "-a", account, "-s", service],
+                   capture_output=True, text=True, timeout=30)
+
+
+def cli_user():
+    return os.environ.get("USER") or pwd.getpwuid(os.getuid()).pw_name
+
+
+def cli_config():
+    """~/.claude.json for reading only: {} when it cannot be read. Never write this back."""
+    cfg = read_json(CLI_JSON, {})
+    return cfg if isinstance(cfg, dict) else {}
+
+
+def cli_config_to_change():
+    """~/.claude.json for a change: {} only when there is no file. It also holds the projects and MCP
+    servers of claude, so a file that cannot be read stops the change; writing {} back would lose them."""
+    try:
+        with open(CLI_JSON, encoding="utf-8") as f:
+            cfg = json.load(f)
+        if isinstance(cfg, dict):
+            return cfg
+        why = "not a JSON object"
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError) as e:
+        why = str(e)
+    raise Fail(f"Cannot read ~/.claude.json ({why}). The file was not changed. Try again in a moment. "
+               "If the message stays, the file is damaged: repair it first.")
+
+
+def cli_current():
+    """The account the claude CLI uses now, from ~/.claude.json, or "" (also where CLI logins are not supported)."""
+    if not CLI_SUPPORTED:
+        return ""
+    o = cli_config().get("oauthAccount")
+    return o["accountUuid"] if isinstance(o, dict) and isinstance(o.get("accountUuid"), str) else ""
+
+
+def cli_live_creds():
+    raw = kc_get(CLI_SERVICE, cli_user())
+    try:
+        creds = json.loads(raw) if raw else {}
+    except ValueError:
+        raise Fail(f'The Keychain item "{CLI_SERVICE}" is not JSON. Nothing was changed.')
+    return creds if isinstance(creds, dict) else {}
+
+
+# The claude program: the native build (a file named claude, or under ~/.local/share/claude/versions/),
+# or the npm package run by node or bun. Matched on the program file, not on the whole command line,
+# so an editor or a shell whose arguments name claude does not count.
+CLI_PROGRAM = re.compile(r"(^|/)claude$|/\.local/share/claude/versions/")
+CLI_PACKAGE = re.compile(r"@anthropic-ai/claude-code/")
+
+
+def cli_sessions():
+    """The claude sessions in terminals and editors: [{pid, cwd, app}]. The copies of Claude Code inside
+    the desktop app do not count. A claude process started by another one is part of that session.
+    Test mode: $HOME/.cli-running; a JSON list there gives the sessions, any other content one session."""
+    if not CLI_SUPPORTED:
+        return []
+    if TEST:
+        path = os.path.join(HOME, ".cli-running")
+        if not os.path.exists(path):
+            return []
+        listed = read_json(path, None)
+        return listed if isinstance(listed, list) else [{"pid": 0, "cwd": "~/project", "app": "Terminal"}]
+    rows, progs = {}, {}
+    for line in subprocess.run(["ps", "-axo", "pid=,ppid=,args="], capture_output=True, text=True).stdout.splitlines():
+        parts = line.split(None, 2)
+        if len(parts) == 3 and parts[0].isdigit() and parts[1].isdigit():
+            rows[int(parts[0])] = (int(parts[1]), parts[2])
+    for line in subprocess.run(["ps", "-axo", "pid=,comm="], capture_output=True, text=True).stdout.splitlines():
+        parts = line.strip().split(None, 1)
+        if len(parts) == 2 and parts[0].isdigit():
+            progs[int(parts[0])] = parts[1]
+    def is_claude(pid):
+        prog, args = progs.get(pid, ""), rows[pid][1]
+        if prog.startswith(("/Applications/Claude.app/", APP + "/")):
+            return False
+        if CLI_PROGRAM.search(prog):
+            return True
+        return os.path.basename(prog) in ("node", "bun") and bool(CLI_PACKAGE.search(args.split(" -", 1)[0]))
+    def app_of(pid):
+        seen = set()
+        while pid in rows and pid not in seen and pid > 1:
+            seen.add(pid)
+            m = re.search(r"/([^/]+)\.app/", rows[pid][1])
+            if m:
+                return m.group(1)
+            pid = rows[pid][0]
+        return ""
+    pids = [p for p in rows if is_claude(p) and not (rows[p][0] in rows and is_claude(rows[p][0]))]
+    cwds = {}
+    if pids:
+        out = subprocess.run(["lsof", "-a", "-d", "cwd", "-Fn", "-p", ",".join(map(str, pids))],
+                             capture_output=True, text=True).stdout
+        pid = None
+        for line in out.splitlines():
+            if line.startswith("p"):
+                pid = int(line[1:])
+            elif line.startswith("n") and pid is not None:
+                cwds[pid] = line[1:]
+    home = os.path.expanduser("~")
+    def short(path):
+        return "~" + path[len(home):] if path == home or path.startswith(home + "/") else path
+    return [{"pid": p, "cwd": short(cwds.get(p, "")), "app": app_of(p)} for p in sorted(pids)]
+
+
+def cli_running():
+    """True while claude runs in a terminal. The copies of Claude Code inside the desktop app do not count."""
+    return bool(cli_sessions())
+
+
+def cli_quit_sessions(wait=5.0):
+    """Ask every claude session in a terminal to quit (SIGTERM, never SIGKILL) and wait up to `wait` seconds.
+    A session keeps its conversation: `claude --continue` in its folder opens it again. Work in progress in
+    it stops. Test mode: sessions with "stuck": true do not quit."""
+    sessions = cli_sessions()
+    if TEST:
+        stuck = [s for s in sessions if s.get("stuck")]
+        path = os.path.join(HOME, ".cli-running")
+        if stuck:
+            write_json(path, stuck)
+        elif os.path.exists(path):
+            os.remove(path)
+        quit_ = [s for s in sessions if not s.get("stuck")]
+    else:
+        for s in sessions:
+            try:
+                os.kill(s["pid"], 15)
+            except ProcessLookupError:
+                pass
+        end = time.time() + wait
+        alive = sessions
+        while alive and time.time() < end:
+            time.sleep(0.2)
+            alive = [s for s in alive if pid_alive(s["pid"])]
+        stuck, quit_ = alive, [s for s in sessions if s not in alive]
+    log(f"cli quit-sessions: {len(quit_)} quit, {len(stuck)} still running")
+    return {"ok": not stuck, "quit": quit_, "stillRunning": stuck}
+
+
+def pid_alive(pid):
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+
+
+def cli_logins():
+    return read_json(CLI_LOGINS, {}) or {}
+
+
+def cli_saved(acc):
+    raw = kc_get(CLI_SAVED_SERVICE, acc)
+    with contextlib.suppress(ValueError, TypeError):
+        blob = json.loads(raw)
+        if isinstance(blob, dict) and isinstance(blob.get("claudeAiOauth"), dict):
+            return blob
+    return None
+
+
+def cli_save_live(mode):
+    """Save the CLI login in use as the login of the account in ~/.claude.json. The caller holds the lock.
+    Writes only when the tokens changed. Returns the account, or "" when the CLI is signed out."""
+    if not CLI_SUPPORTED:
+        return ""
+    acc, oauth = cli_current(), cli_live_creds().get("claudeAiOauth")
+    if not acc or not isinstance(oauth, dict):
+        return ""
+    old = cli_saved(acc)
+    if not old or old.get("claudeAiOauth") != oauth:
+        kc_set(CLI_SAVED_SERVICE, acc, json.dumps({"claudeAiOauth": oauth, "oauthAccount": cli_config()["oauthAccount"]}))
+        meta = cli_logins()
+        meta[acc] = {"savedAt": time.time(), "mode": mode}
+        write_json(CLI_LOGINS, meta)
+        log(f"saved CLI login of {acc} ({mode})")
+    return acc
+
+
+def cli_write_config(oauth_account):
+    """Set (or, with None, remove) oauthAccount in ~/.claude.json. Every other key stays."""
+    cfg = cli_config_to_change()
+    if oauth_account is None:
+        cfg.pop("oauthAccount", None)
+    else:
+        cfg["oauthAccount"] = oauth_account
+    mode = os.stat(CLI_JSON).st_mode & 0o777 if os.path.exists(CLI_JSON) else 0o600
+    write_json(CLI_JSON, cfg)
+    os.chmod(CLI_JSON, mode)
+
+
+def cli_apply(acc):
+    """Make the claude CLI use the saved login of `acc`: the tokens first, then the account.
+    Other keys of the Keychain item (MCP logins) stay."""
+    blob = cli_saved(acc)
+    if not blob:
+        raise Fail(f"The saved CLI login of {acc[:8]} is gone.")
+    creds = cli_live_creds()
+    creds["claudeAiOauth"] = blob["claudeAiOauth"]
+    kc_set(CLI_SERVICE, cli_user(), json.dumps(creds))
+    checkpoint("cli-keychain")
+    cli_write_config(blob["oauthAccount"])
+    checkpoint("cli-config")
+
+
+def cli_refusal(target):
+    """Why the CLI cannot switch to `target` now, or None."""
+    if not CLI_SUPPORTED:
+        return CLI_UNSUPPORTED
+    if not cli_logins().get(target):
+        return (f"No CLI login is saved for {target[:8]}. Add one: Add login, choose CLI (or claude-switch cli add), "
+                "then sign in to this account in claude with /login.")
+    if cli_running():
+        return "claude runs in a terminal. Quit every claude session first, then switch again."
+    return None
+
+
+def cli_switch(target, force=False, resolved=False):
+    target = target if resolved else resolve(target)
+    require_no_pending()
+    why = cli_refusal(target)
+    if why and not (force and why.startswith("claude runs")):
+        raise Fail(why)
+    if cli_current() == target and cli_live_creds().get("claudeAiOauth"):
+        return {"ok": True, "account": target, "unchanged": True}
+    with lock():
+        cli_config_to_change()  # stop before the first change when the file cannot be read
+        log(f"cli switch to {target}{' (forced while claude runs)' if why else ''}")
+        checkpoint("cli-started", op="cli-switch", target=target, source=cli_current())
+        cli_save_live("switch")
+        checkpoint("cli-saved")
+        cli_apply(target)
+        end_journal()
+    log(f"CLI switched to {target}")
+    return {"ok": True, "account": target}
+
+
+CLI_ADD_WARNING = ("The claude CLI is signed out on this Mac only. Run claude and sign in with the other "
+                   "account (/login). The app saves that login within 5 minutes. Do not use /logout: it ends "
+                   "the login on the server, and its saved copy stops working too.")
+
+
+def cli_add(force=False):
+    require_no_pending()
+    if cli_running() and not force:
+        raise Fail("claude runs in a terminal. Quit every claude session first.")
+    with lock():
+        cli_config_to_change()  # stop before the first change when the file cannot be read
+        saved = cli_save_live("switch")
+        creds = cli_live_creds()
+        if "claudeAiOauth" in creds:
+            creds.pop("claudeAiOauth")
+            kc_set(CLI_SERVICE, cli_user(), json.dumps(creds))
+        cli_write_config(None)
+    log(f"cli add (saved {saved or '-'}, CLI signed out on this Mac)")
+    return {"ok": True, "saved": saved, "message": CLI_ADD_WARNING}
+
+
+def cli_save():
+    with lock():
+        if pending():
+            raise Fail("A switch is not finished. Run recover first.")
+        acc = cli_save_live("manual")
+    if not acc:
+        raise Fail("The claude CLI is not signed in. Run claude, then /login.")
+    return {"ok": True, "account": acc}
+
+
+def cli_forget(acc):
+    """Delete the saved CLI login of `acc` (a full account ID). Its live login, if in use, stays."""
+    if not CLI_SUPPORTED:
+        return {"ok": True}
+    kc_delete(CLI_SAVED_SERVICE, acc)
+    meta = cli_logins()
+    if meta.pop(acc, None) is not None:
+        write_json(CLI_LOGINS, meta)
+    log(f"forgot CLI login of {acc}")
+    return {"ok": True}
 
 
 # ---------- sessions ----------
@@ -464,11 +1517,11 @@ def sync_sessions(dry=False):
                     if p != src and os.path.getmtime(p) < m - 1:
                         n += 1
                         if not dry:
-                            shutil.copy2(src, p)
+                            copy_file(src, p)
             elif name[len("local_"):-len(".json")] not in deleted:
                 n += 1
                 if not dry:
-                    shutil.copy2(src, os.path.join(target, name))
+                    copy_file(src, os.path.join(target, name))
         changes[a] = n
     total = sum(changes.values())
     log(f"sync: {total} changes in {sum(1 for v in changes.values() if v)} accounts{' (dry run)' if dry else ''}")
@@ -746,10 +1799,33 @@ def limit_hits(days=8):
     return out
 
 
-def decrypt_cookies(db, password):
+def _cryptography():
+    """Lazy import so macOS keeps working without the cryptography package."""
+    try:
+        from cryptography.hazmat.primitives import padding
+        from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+    except ImportError as e:
+        raise ValueError(f"cryptography package is required: {e}")
+    return Cipher, algorithms, modes, padding
+
+
+def _aes_cbc_decrypt(key, iv, data):
+    Cipher, algorithms, modes, padding = _cryptography()
+    decryptor = Cipher(algorithms.AES(key), modes.CBC(iv)).decryptor()
+    padded = decryptor.update(data) + decryptor.finalize()
+    unpad = padding.PKCS7(128).unpadder()
+    try:
+        return unpad.update(padded) + unpad.finalize()
+    except ValueError:
+        raise ValueError("bad padding")
+
+
+def decrypt_cookies_macos(db, password):
     """{name: value} of the claude.ai cookies in a COPY of a Chromium cookie database.
     Values are "v10": AES-128-CBC with a PBKDF2 key of the Claude Safe Storage password; database
     version 24 puts a 32-byte hash of the host in front. Raises ValueError when nothing decrypts."""
+    if not password:
+        raise ValueError("no password")
     key = hashlib.pbkdf2_hmac("sha1", password.encode(), b"saltysalt", 1003, 16)
     with tempfile.TemporaryDirectory() as tmp:
         copy = os.path.join(tmp, "Cookies")
@@ -774,11 +1850,174 @@ def decrypt_cookies(db, password):
     return out
 
 
-def usage_cookies(password):
+@functools.lru_cache(maxsize=None)
+def keyring_password():
+    """The Linux keyring secret for v11 Chromium cookies, or None (secret-tool can hang without D-Bus)."""
+    deadline = time.time() + 5  # total: secret-tool hangs without D-Bus
+    for args in (["secret-tool", "lookup", "application", "claude"],
+                 ["secret-tool", "lookup", "xdg:schema", "chrome_libsecret_os_crypt_password_v2",
+                  "application", "claude"]):
+        remaining = deadline - time.time()
+        if remaining <= 0:
+            break
+        try:
+            r = subprocess.run(args, capture_output=True, text=True, encoding="utf-8",
+                               errors="replace", timeout=remaining)
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+        if r.returncode == 0 and r.stdout.strip():
+            return r.stdout.strip()
+    return None
+
+
+def decrypt_cookies_linux(db):
+    """Linux Chromium cookies: PBKDF2-HMAC-SHA1 with salt "saltysalt", 1 iteration, 16-byte key,
+    AES-128-CBC, IV 16 spaces. "v10" uses the password "peanuts"; "v11" the keyring secret
+    (falling back to "peanuts"). Database version 24 puts a 32-byte hash of the host in front."""
+    with tempfile.TemporaryDirectory() as tmp:
+        copy = os.path.join(tmp, "Cookies")
+        shutil.copy2(db, copy)
+        con = sqlite3.connect(copy)
+        try:
+            version = int(dict(con.execute("select key, value from meta")).get("version", 0))
+            rows = con.execute("select name, encrypted_value from cookies where host_key like '%claude.ai'").fetchall()
+        finally:
+            con.close()
+    out, keys = {}, {}
+    for name, blob in rows:
+        if not isinstance(blob, bytes) or blob[:3] not in (b"v10", b"v11"):
+            continue
+        prefix = blob[:3]
+        if prefix not in keys:
+            pw = (keyring_password() or "peanuts") if prefix == b"v11" else "peanuts"
+            keys[prefix] = hashlib.pbkdf2_hmac("sha1", pw.encode(), b"saltysalt", 1, 16)
+        try:
+            plain = _aes_cbc_decrypt(keys[prefix], b" " * 16, blob[3:])
+        except ValueError:
+            continue
+        if version >= 24:
+            if len(plain) < 32:
+                continue
+            plain = plain[32:]
+        with contextlib.suppress(UnicodeDecodeError):
+            out[name] = plain.decode("utf-8")
+    if rows and not out:
+        raise ValueError("no cookie decrypts")
+    return out
+
+
+def _dpapi_unprotect(data):
+    """Decrypt a DPAPI blob (the Windows Local State os_crypt key) with CryptUnprotectData."""
+    if not IS_WIN:
+        raise ValueError("DPAPI is only available on Windows")
+    import ctypes
+    from ctypes import wintypes
+
+    class DATA_BLOB(ctypes.Structure):
+        _fields_ = [("cbData", wintypes.DWORD), ("pbData", ctypes.POINTER(ctypes.c_char))]
+
+    buf = ctypes.create_string_buffer(data, len(data))
+    in_blob = DATA_BLOB(len(data), ctypes.cast(buf, ctypes.POINTER(ctypes.c_char)))
+    out_blob = DATA_BLOB()
+    crypt32 = ctypes.WinDLL("crypt32", use_last_error=True)
+    crypt32.CryptUnprotectData.argtypes = [ctypes.POINTER(DATA_BLOB), ctypes.c_void_p,
+                                           ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
+                                           wintypes.DWORD, ctypes.POINTER(DATA_BLOB)]
+    crypt32.CryptUnprotectData.restype = wintypes.BOOL
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.LocalFree.argtypes = [ctypes.c_void_p]
+    kernel32.LocalFree.restype = ctypes.c_void_p
+    if not crypt32.CryptUnprotectData(ctypes.byref(in_blob), None, None, None, None, 0, ctypes.byref(out_blob)):
+        raise ValueError(f"DPAPI decrypt failed: {ctypes.get_last_error()}")
+    try:
+        return ctypes.string_at(out_blob.pbData, out_blob.cbData)
+    finally:
+        kernel32.LocalFree(ctypes.cast(out_blob.pbData, ctypes.c_void_p))
+
+
+def windows_local_state_key(local_state=None):
+    """The AES-256-GCM key from Claude's Local State (os_crypt.encrypted_key, DPAPI)."""
+    local_state = local_state or os.path.join(APP, "Local State")
+    data = read_json(local_state)
+    oc = data.get("os_crypt") if isinstance(data, dict) else None
+    if not isinstance(oc, dict):
+        raise ValueError("Local State has no os_crypt")
+    if oc.get("app_bound_encrypted_key") and not oc.get("encrypted_key"):
+        raise ValueError("decrypt-app-bound")
+    enc = oc.get("encrypted_key")
+    if not isinstance(enc, str) or not enc:
+        if oc.get("app_bound_encrypted_key"):
+            raise ValueError("decrypt-app-bound")
+        raise ValueError("Local State has no encrypted_key")
+    import base64
+    raw = base64.b64decode(enc)
+    if raw[:5] != b"DPAPI":
+        raise ValueError("encrypted_key has no DPAPI prefix")
+    key = _dpapi_unprotect(raw[5:])
+    if len(key) not in (16, 24, 32):
+        raise ValueError("unexpected key length")
+    return key
+
+
+def decrypt_cookies_windows(db, key):
+    """Windows Chromium "v10" cookies: AES-256-GCM. IV = blob[3:15], ciphertext =
+    blob[15:-16], tag = last 16 bytes. Database version 24 puts SHA256(host_key) (32 bytes)
+    in front. `key` is the raw key (tests pass their own). Raises ValueError("decrypt-app-bound")
+    for app-bound (v20) values."""
+    try:
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    except ImportError as e:
+        raise ValueError(f"cryptography package is required: {e}")
+    with tempfile.TemporaryDirectory() as tmp:
+        copy = os.path.join(tmp, "Cookies")
+        shutil.copy2(db, copy)
+        con = sqlite3.connect(copy)
+        try:
+            version = int(dict(con.execute("select key, value from meta")).get("version", 0))
+            rows = con.execute("select name, encrypted_value from cookies where host_key like '%claude.ai'").fetchall()
+        finally:
+            con.close()
+    out = {}
+    for name, blob in rows:
+        if not isinstance(blob, bytes):
+            continue
+        if blob.startswith(b"v20"):
+            raise ValueError("decrypt-app-bound")
+        if not blob.startswith(b"v10") or len(blob) < 3 + 12 + 16:
+            continue
+        try:
+            plain = AESGCM(key).decrypt(blob[3:15], blob[15:], None)
+        except Exception:
+            continue
+        if version >= 24:
+            if len(plain) < 32:
+                continue
+            plain = plain[32:]
+        with contextlib.suppress(UnicodeDecodeError):
+            out[name] = plain.decode("utf-8")
+    if rows and not out:
+        raise ValueError("no cookie decrypts")
+    return out
+
+
+def decrypt_cookies_windows_live(db):
+    return decrypt_cookies_windows(db, windows_local_state_key())
+
+
+def decrypt_cookies(db, password=None):
+    if IS_MAC:
+        return decrypt_cookies_macos(db, password)
+    if IS_WIN:
+        return decrypt_cookies_windows_live(db)
+    return decrypt_cookies_linux(db)
+
+
+def usage_cookies(password=None):
     """For each account with a login: {ok, org, cookie, error}. The active account uses Claude's own
     cookies, the others their saved login. The app sends the request itself (URLSession): Cloudflare
-    challenges the system Python and curl (docs/usage-live.md). The password comes on stdin. The
-    output goes only to the app through a pipe; the engine never writes the password or a cookie."""
+    challenges the system Python and curl (docs/usage-live.md). On macOS the password comes on stdin;
+    Windows and Linux read their own key source. The output goes only to the app through a pipe; the
+    engine never writes the password or a cookie."""
     cur = current_account()
     out = {}
     for a in known_accounts():
@@ -787,7 +2026,11 @@ def usage_cookies(password):
             continue
         try:
             cookies = decrypt_cookies(db, password)
-        except (ValueError, OSError, sqlite3.Error):
+        except ValueError as e:
+            out[a] = {"ok": False, "org": None, "cookie": None,
+                      "error": "decrypt-app-bound" if str(e) == "decrypt-app-bound" else "decrypt"}
+            continue
+        except (OSError, sqlite3.Error):
             out[a] = {"ok": False, "org": None, "cookie": None, "error": "decrypt"}
             continue
         if "sessionKey" not in cookies or "lastActiveOrg" not in cookies:
@@ -828,6 +2071,52 @@ def backup_kind(name):
     return out
 
 
+def _sync_tree(src, dst, mode):
+    os.makedirs(dst, exist_ok=True)
+    names = set(os.listdir(src))
+    for name in sorted(names):
+        s, d = os.path.join(src, name), os.path.join(dst, name)
+        if os.path.islink(s):
+            target = os.readlink(s)
+            if os.path.lexists(d):
+                if os.path.islink(d) and os.readlink(d) == target:
+                    continue
+                remove_path(d)
+            os.symlink(target, d)
+        elif os.path.isdir(s):
+            if os.path.lexists(d) and (os.path.islink(d) or not os.path.isdir(d)):
+                remove_path(d)
+            _sync_tree(s, d, mode)
+        else:
+            if mode == "update" and os.path.isfile(d) and not os.path.islink(d):
+                try:
+                    if os.path.getmtime(d) >= os.path.getmtime(s):
+                        continue
+                except OSError:
+                    pass
+            copy_file(s, d)
+    if mode == "mirror":
+        for name in os.listdir(dst):
+            if name not in names:
+                remove_path(os.path.join(dst, name))
+
+
+def sync_tree(src, dest, mode):
+    """Copy a folder tree in Python (rsync is not on Windows). mode: "mirror" (delete extra
+    files in dest, like rsync --delete), "overwrite" (like rsync -a) or "update" (skip files
+    that are as new or newer in dest, like rsync --update). Modification times are kept."""
+    if not os.path.isdir(src):
+        raise Fail(f"Folder not found: {src}")
+    _sync_tree(long_path(src), long_path(dest), mode)
+
+
+def _remove_best_effort(path):
+    try:
+        remove_path(path)
+    except Fail as e:
+        log(f"could not remove {path}: {e}")
+
+
 def restore(name):
     require_no_pending()
     b = next((b for b in list_backups() if b["name"] == name), None)
@@ -839,7 +2128,7 @@ def restore(name):
         running = claude_running()
         quit_claude()
         undo = pre_restore_backup()
-        subprocess.run(["rsync", "-a", "--delete", os.path.join(BACKUPS, name) + "/", SESS + "/"], check=True)
+        sync_tree(os.path.join(BACKUPS, name), SESS, "mirror")
         if running:
             open_claude()
     log(f"restored backup {name} (undo: {undo})")
@@ -851,10 +2140,10 @@ def pre_restore_backup():
     undo = f"pre-restore-{datetime.datetime.now():%Y%m%d-%H%M%S}"
     os.makedirs(BACKUPS, exist_ok=True)
     if os.path.isdir(SESS):
-        subprocess.run(["rsync", "-a", SESS + "/", os.path.join(BACKUPS, undo) + "/"], check=True)
+        sync_tree(SESS, os.path.join(BACKUPS, undo), "overwrite")
     pre = sorted(d for d in os.listdir(BACKUPS) if d.startswith("pre-restore-"))
     for old in pre[:-3]:
-        shutil.rmtree(os.path.join(BACKUPS, old), ignore_errors=True)
+        _remove_best_effort(os.path.join(BACKUPS, old))
     return undo
 
 
@@ -867,9 +2156,8 @@ def restore_removed(name):
     with lock():
         undo = pre_restore_backup()
         for acc in os.listdir(src):
-            if os.path.isdir(os.path.join(src, acc)):
-                subprocess.run(["rsync", "-a", "--update", os.path.join(src, acc) + "/", os.path.join(SESS, acc) + "/"],
-                               check=True)
+            if _valid_account_name(acc) and os.path.isdir(os.path.join(src, acc)):
+                sync_tree(os.path.join(src, acc), os.path.join(SESS, acc), "update")
     log(f"restored removed account from backup {name} (undo: {undo})")
     return {"ok": True, "restored": name, "undo": undo}
 
@@ -877,10 +2165,10 @@ def restore_removed(name):
 def backup(keep):
     os.makedirs(BACKUPS, exist_ok=True)
     dest = os.path.join(BACKUPS, f"{datetime.date.today():%Y-%m-%d}")
-    subprocess.run(["rsync", "-a", SESS + "/", dest + "/"], check=True)
+    sync_tree(SESS, dest, "overwrite")
     days = sorted(d for d in os.listdir(BACKUPS) if re.fullmatch(r"\d{4}-\d\d-\d\d", d))
     for old in days[:-keep] if keep > 0 else []:
-        shutil.rmtree(os.path.join(BACKUPS, old), ignore_errors=True)
+        _remove_best_effort(os.path.join(BACKUPS, old))
     log(f"backup -> {dest}")
     return dest
 
@@ -950,6 +2238,7 @@ def status():
     switched = switch_times()
     limits = limit_hits()
     dirs = account_dirs()
+    cli_cur, cli_meta = cli_current(), cli_logins()
     accounts = []
     for a in known_accounts():
         files = [f for d in dirs.get(a, []) for f in glob.glob(os.path.join(d, "local_*.json"))]
@@ -962,6 +2251,8 @@ def status():
             "current": a == cur, "hidden": a in s["hidden"], "owned": a in s["owned"],
             "switchedAt": switched.get(a, 0), "details": account_details(cli.get(a, {})),
             "limit": limits.get(a),
+            "cli": {"saved": a in cli_meta, "savedAt": (cli_meta.get(a) or {}).get("savedAt", 0),
+                    "current": a == cli_cur},
         })
     accounts.sort(key=lambda x: (not x["current"], -x["sessions"], -x["lastUsed"], x["id"]))
     v = claude_version()
@@ -969,9 +2260,11 @@ def status():
     return {"current": cur, "signedIn": has_login(), "claudeRunning": claude_running(),
             "claudeVersion": v, "versionTested": v in tested_versions(s),
             "layoutProblems": layout_problems(),
+            "paths": {"app": APP, "base": BASE, "backups": BACKUPS},
             # A journal while the lock is held is a switch in progress, not one to repair.
             "switchRunning": running, "pendingRecovery": pending() is not None and not running,
-            "settings": {k: val for k, val in s.items() if k not in ("labels", "importedV1Labels", "verifiedVersions", "owned")},
+            "cliCurrent": cli_cur, "cliRunning": cli_running(),
+            "settings": {k: val for k, val in s.items() if k not in ("labels", "importedV1Labels", VERSIONS_KEY, "owned")},
             "accounts": accounts, "paused": paused_sessions()}
 
 
@@ -984,7 +2277,7 @@ def redact(text, accounts, emails):
     """Replace each email and account ID (full or 8 characters) with "account N".
     The same account gets the same N everywhere in the text: an ID is known by its first
     8 characters, and a known email by its account. `emails` is {email: account}."""
-    text = re.sub(r"/Users/[^/\s]+", "~", text.replace(HOME, "~"))
+    text = re.sub(r"/Users/[^/\s]+|/home/[^/\s]+|[A-Za-z]:\\Users\\[^\\\s]+", "~", text.replace(HOME, "~"))
     known = {a[:8].lower() for a in accounts}
     by_email = {e.lower(): a[:8].lower() for e, a in emails.items()}
     names = {}
@@ -1012,12 +2305,12 @@ def app_version():
 def log_tail(n=200):
     lines = []
     for path in (LOG + ".1", LOG):  # the rotated log first, so the lines stay in order
-        with contextlib.suppress(OSError), open(path, errors="replace") as f:
+        with contextlib.suppress(OSError), open(path, encoding="utf-8", errors="replace") as f:
             lines += f.read().splitlines()
     return lines if n is None else lines[-n:]
 
 
-def report(app_settings=None, live_usage=None):
+def report(app_settings=None, live_usage=None, app_version_str=None):
     """A debug report to attach to a GitHub issue, with no emails and no account IDs.
     `app_settings` ({key: value}) are settings only the app knows, such as the keyboard shortcuts."""
     st = status()
@@ -1025,8 +2318,8 @@ def report(app_settings=None, live_usage=None):
     yn = lambda b: "yes" if b else "no"
     out = ["Claude Accounts debug report",
            f"Created: {datetime.datetime.now():%F %T}",
-           f"App version: {app_version()}",
-           f"macOS: {platform.mac_ver()[0] or 'unknown'} ({platform.machine()})",
+           f"App version: {app_version_str or app_version()}",
+           f"Platform: {platform.platform()}",
            f"Claude version: {st['claudeVersion'] or 'not found'} (tested: {yn(st['versionTested'])})",
            "Layout check: " + ("; ".join(st["layoutProblems"]) or "known"),
            f"Claude running: {yn(st['claudeRunning'])}, signed in: {yn(st['signedIn'])}",
@@ -1066,23 +2359,27 @@ def account_emails(st):
 
 def cmd_list():
     st = status()
-    print(f"{'':2} {'ACCOUNT':9} {'SESSIONS':>8}  {'LOGIN':6} NAME")
+    print(f"{'':2} {'ACCOUNT':9} {'SESSIONS':>8}  {'DESKTOP':7} {'CLI':6} NAME")
     for a in st["accounts"]:
         mark = "->" if a["current"] else ""
         login = "saved" if a["savedLogin"] else "-"
-        print(f"{mark:2} {a['id'][:8]:9} {a['sessions']:>8}  {login:6} {a['name'] or '(no name)'}")
-    print("\n-> = account the desktop app uses now.")
+        cli = "in use" if a["cli"]["current"] else "saved" if a["cli"]["saved"] else "-"
+        print(f"{mark:2} {a['id'][:8]:9} {a['sessions']:>8}  {login:7} {cli:6} {a['name'] or '(no name)'}")
+    print("\n-> = account the desktop app uses now. DESKTOP = desktop login. CLI = login of the claude CLI.")
     if st["paused"]:
         print(f"\nStopped on usage limit: {len(st['paused'])}")
         for p in st["paused"]:
             print(f"  - {p['title']}  (resets {p['resets'] or '?'})")
 
 
-def switch(target, force=False):
+def switch(target, force=False, cli=None):
+    """Switch the desktop app. `cli`: True or False to switch the claude CLI too or not; None follows
+    the setting cliOnSwitch. The CLI switch runs after the desktop switch is complete; when it cannot
+    run, the desktop switch still counts and the result says why ("cli": "kept", "cliMessage")."""
     target = resolve(target)
     require_no_pending()
     if not profile_meta(target):
-        raise Fail("No saved login for this account. Click Add account and sign in with it one time.")
+        raise Fail("No desktop login is saved for this account. Click Add login, choose Desktop app, and sign in with it one time.")
     version, warn = guard(force)
     with lock():
         log(f"switch to {target}")
@@ -1105,6 +2402,21 @@ def switch(target, force=False):
     out = {"ok": True, "account": target, "shared": shared}
     if warn:
         out["warning"] = warn
+    if cli if cli is not None else settings()["cliOnSwitch"] and CLI_SUPPORTED:
+        if cli_current() == target:
+            out["cli"] = "same"
+        elif cli is None and not cli_logins().get(target):
+            pass  # the setting asks for the CLI only where a CLI login is saved
+        else:
+            why = cli_refusal(target)
+            try:
+                if not why:
+                    cli_switch(target, resolved=True)
+            except Fail as e:
+                why = str(e)
+            out.update({"cli": "kept", "cliMessage": why} if why else {"cli": "switched"})
+            if why:
+                log(f"CLI kept on {cli_current() or '-'}: {why}")
     return out
 
 
@@ -1158,7 +2470,7 @@ def remember_version():
     v = claude_version()
     s = settings()
     if v and v not in tested_versions(s):
-        s["verifiedVersions"] = sorted(set(s.get("verifiedVersions") or []) | {v})
+        s[VERSIONS_KEY] = sorted(set(s.get(VERSIONS_KEY) or []) | {v})
         save_settings(s)
         log(f"Claude {v} added to tested versions")
     return {"ok": True}
@@ -1187,19 +2499,25 @@ REMOVE_STEPS = ("started", "backed-up", "moved", "login-deleted", "settings-clea
 
 def move_dir(src, dest):
     """Move a folder. Atomic on one volume; else copy to dest.tmp, rename, then delete src."""
+    s, d = long_path(src), long_path(dest)
     if not (TEST and os.environ.get("CLAUDE_SWITCH_TEST_COPY_MOVE")):  # test seam: force the copy
         try:
-            os.rename(src, dest)
+            os.rename(s, d)
             return
         except OSError:
             pass
     tmp = dest + ".tmp"
-    shutil.rmtree(tmp, ignore_errors=True)
-    shutil.copytree(src, tmp, symlinks=True)
+    remove_path(tmp)
+    try:
+        _copytree(src, tmp, ignore_lock=False)
+    except (OSError, shutil.Error) as e:
+        with contextlib.suppress(Fail):
+            remove_path(tmp)
+        raise Fail(f"Could not copy {src} to {dest}: {e}")
     crash_point("copied")
-    os.rename(tmp, dest)
+    replace_path(tmp, dest, what=f"Could not move {src} to {dest}")
     crash_point("renamed")
-    shutil.rmtree(src)
+    remove_path(src)
 
 
 def drop_from_settings(acc):
@@ -1219,9 +2537,10 @@ def finish_remove(j):
     acc, dest = j["target"], j["dest"]
     src = os.path.join(SESS, acc)
     if os.path.isdir(src):  # the copy is complete (dest exists), the old folder is not deleted yet
-        shutil.rmtree(src)
+        remove_path(src)
     checkpoint("moved")
-    shutil.rmtree(os.path.join(PROFILES, acc), ignore_errors=True)
+    remove_path(os.path.join(PROFILES, acc))
+    cli_forget(acc)
     checkpoint("login-deleted")
     drop_from_settings(acc)
     checkpoint("settings-cleaned")
@@ -1232,7 +2551,9 @@ def remove(acc):
     with lock():  # check inside the lock: a running switch changes the current account
         require_no_pending()
         if acc == current_account():
-            raise Fail("This is the current account of Claude. Switch to another account first, then remove it.")
+            raise Fail("The desktop app uses this account. Switch the desktop app to another account first, then remove it.")
+        if acc == cli_current():
+            raise Fail("The claude CLI uses this account. Switch the CLI to another account first, then remove it.")
         log(f"remove account {acc}")
         name = f"removed-{datetime.datetime.now():%Y%m%d-%H%M%S}-{acc[:8]}"
         dest = os.path.join(BACKUPS, name)
@@ -1260,7 +2581,7 @@ def recover_remove(j):
         finish_remove(j)
         return "finished"
     if dest:
-        shutil.rmtree(os.path.join(dest, acc) + ".tmp", ignore_errors=True)
+        remove_path(os.path.join(dest, acc) + ".tmp")
         with contextlib.suppress(OSError):
             os.rmdir(dest)
     return "rolled back"
@@ -1275,8 +2596,8 @@ def save_signed_in(target):
     if cur != target:
         log(f"sign in to save: expected {target}, Claude is on {cur}")
         return {"ok": True, "saved": False, "match": False, "expected": target, "current": cur,
-                "message": f"Claude is signed in to another account ({cur[:8]}). Nothing was saved. "
-                           "In Claude, sign out. Then sign in to the account you picked."}
+                "message": f"The desktop app is signed in to another account ({cur[:8]}). Nothing was saved. "
+                           "In the desktop app, sign out. Then sign in to the account you picked."}
     try:
         with lock():
             if pending():
@@ -1295,7 +2616,11 @@ def save_live_login(acc, mode):
     during an unfinished switch or when Claude is not signed in to `acc`. True when saved."""
     if pending() or current_account() != acc or not has_login():
         return False
-    save_login(os.path.join(PROFILES, acc), mode)
+    try:
+        save_login(os.path.join(PROFILES, acc), mode)
+    except Fail as e:  # abort cleanly: the previous profile is kept
+        log(f"could not save login of {acc} ({mode}): {e}")
+        return False
     log(f"saved login of {acc} ({mode})")
     return True
 
@@ -1304,22 +2629,37 @@ def recover():
     j = pending()
     if not j:
         return {"ok": True, "recovered": False}
-    if lock_held():
-        return {"ok": True, "recovered": False, "running": True}  # the switch is still going
-    with lock():
-        step = j.get("step")
-        if j.get("op") == "remove":
-            action = recover_remove(j)
-        elif step in ("loaded", "synced"):
-            action = "finished"            # the target login is complete
-        elif step == "saved" and os.path.isdir(LAST_STATE):
-            load_login(LAST_STATE)         # the target login may be half loaded
-            action = "rolled back"
-        else:
-            action = "nothing to undo"     # no file was changed yet
-        if j.get("op") != "remove":    # a removal does not quit Claude
-            open_claude()
-        end_journal()
+    try:
+        if lock_held():
+            return {"ok": True, "recovered": False, "running": True}  # the switch is still going
+        with lock():
+            step = j.get("step")
+            if j.get("op") == "remove":
+                action = recover_remove(j)
+            elif j.get("op") == "cli-switch":
+                if step == "cli-started":
+                    action = "nothing to undo"  # no file or Keychain item was changed yet
+                else:
+                    cli_apply(j["target"])     # both writes again: the target is complete after
+                    action = "finished"
+            elif step in ("loaded", "synced"):
+                action = "finished"            # the target login is complete
+            elif step == "saved" and os.path.isdir(LAST_STATE):
+                load_login(LAST_STATE)         # the target login may be half loaded
+                action = "rolled back"
+            else:
+                action = "nothing to undo"     # no file was changed yet
+            if j.get("op") not in ("remove", "cli-switch"):  # these do not quit Claude
+                open_claude()
+            end_journal()
+    except Busy:  # a switch started between the lock_held check and lock()
+        return {"ok": True, "recovered": False, "running": True}
+    except Exception as e:  # keep the journal: the next recover can try again
+        log(f"recover failed: {j.get('op')} {j.get('step')}: {e}")
+        return {"ok": False, "recovered": False, "error": str(e), "step": j.get("step"),
+                "op": j.get("op"), "target": j.get("target"),
+                "message": str(e) if j.get("op") == "cli-switch"
+                else "Recovery did not finish. Close Claude and run recover again."}
     log(f"recover: {action} ({j.get('op')} to {j.get('target')}, stopped after {step})")
     return {"ok": True, "recovered": True, "action": action, "step": step,
             "op": j.get("op"), "target": j.get("target")}
@@ -1359,6 +2699,14 @@ def tick():
                 meta = profile_meta(cur)
                 if (not meta or time.time() - meta.get("savedAt", 0) > 6 * 3600) and save_live_login(cur, "auto"):
                     done.append("login")
+            if s["autoSaveLogins"]:
+                try:
+                    before = cli_logins()
+                    acc = cli_save_live("auto")
+                    if acc and cli_logins().get(acc) != before.get(acc):
+                        done.append("cli-login")
+                except Fail as e:  # the Keychain is locked or the item is odd: try next time
+                    log(f"tick: CLI login not saved: {e}")
             today = os.path.join(BACKUPS, f"{datetime.date.today():%Y-%m-%d}")
             if s["dailyBackup"] and not os.path.isdir(today) and os.path.isdir(SESS):
                 backup(s["backupKeep"])
@@ -1378,7 +2726,8 @@ def _curl(url, out=None, timeout=30):
     cmd = [CURL, "-fsSL", "--proto", CURL_PROTO, "--proto-redir", "=https", "--max-time", str(timeout),
            "-H", "Accept: application/vnd.github+json", url] + (["-o", out] if out else [])
     try:
-        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout + 10)
+        r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                           timeout=timeout + 10)
     except (OSError, subprocess.TimeoutExpired) as e:
         raise Fail(f"curl: {e}")
     if r.returncode != 0:
@@ -1401,9 +2750,9 @@ def _release(tag=None):
 def _latest_web():
     """(tag, page URL) of the latest release, from the redirect of github.com/<repo>/releases/latest."""
     try:
-        r = subprocess.run([CURL, "-fsSLI", "--proto", "=https", "--max-time", "30", "-o", "/dev/null",
+        r = subprocess.run([CURL, "-fsSLI", "--proto", "=https", "--max-time", "30", "-o", os.devnull,
                             "-w", "%{url_effective}", f"{WEB}/{REPO}/releases/latest"],
-                           capture_output=True, text=True, timeout=40)
+                           capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=40)
     except (OSError, subprocess.TimeoutExpired) as e:
         raise Fail(f"curl: {e}")
     tag = r.stdout.rsplit("/tag/", 1)[-1] if "/tag/" in r.stdout else ""
@@ -1433,7 +2782,7 @@ def update_check(current):
     except Fail as e:
         try:
             r = subprocess.run([GH, "release", "view", "--repo", REPO, "--json", "tagName,url,publishedAt"],
-                               capture_output=True, text=True, timeout=30)
+                               capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
         except (OSError, subprocess.TimeoutExpired):
             return {"available": False, "error": str(e)}
         if r.returncode != 0:
@@ -1446,10 +2795,12 @@ def update_check(current):
 
 def update_install(tag):
     """Download and install a release with the release's own install script, then reopen."""
+    if not IS_MAC:
+        raise Fail("On Windows and Linux, updates come from the app itself.")
     if not re.fullmatch(r"v\d+\.\d+\.\d+(-[\w.]+)?", tag or ""):
         raise Fail(f"Not a release tag: {tag}")
     work = os.path.join(BASE, "update")
-    shutil.rmtree(work, ignore_errors=True)
+    remove_path(work)
     os.makedirs(work)
     script = os.path.join(work, "install-release.sh")
     try:
@@ -1467,7 +2818,8 @@ def update_install(tag):
     except Fail as e:
         try:
             r = subprocess.run([GH, "release", "download", tag, "--repo", REPO, "--pattern", "install-release.sh",
-                                "--dir", work], capture_output=True, text=True, timeout=120)
+                                "--dir", work], capture_output=True, text=True, encoding="utf-8",
+                               errors="replace", timeout=120)
         except (OSError, subprocess.TimeoutExpired):
             raise Fail(f"Cannot download the release: {e}")
         if r.returncode != 0:
@@ -1479,15 +2831,16 @@ def update_install(tag):
     path = "/usr/bin:/bin:/usr/sbin:/sbin"
     if os.path.isabs(GH):
         path = f"{os.path.dirname(GH)}:{path}"  # for the installer's gh fallback
-    subprocess.Popen(["/bin/bash", script, "--tag", tag], stdout=open(os.path.join(work, "install.log"), "w"),
-                     stderr=subprocess.STDOUT, start_new_session=True, env={**os.environ, "PATH": path})
+    with open(os.path.join(work, "install.log"), "w", encoding="utf-8", errors="replace") as logf:
+        subprocess.Popen(["/bin/bash", script, "--tag", tag], stdout=logf,
+                         stderr=subprocess.STDOUT, start_new_session=True, env={**os.environ, "PATH": path})
     return {"ok": True, "tag": tag}
 
 
 AGENT_LABEL = "local.claude-accounts"
 
 
-def uninstall():
+def _uninstall_macos():
     """Remove the app, the login item and the CLI links. Keep the data folder and the backups.
 
     The app copies: ~/Applications (install-release.sh), /Applications (a drag-install) and the
@@ -1495,8 +2848,7 @@ def uninstall():
     the Finder Trash) are not run: they are listed in `stubbed`, and the app goes to $HOME/.Trash.
     If an app copy cannot be removed, the result is an error that names it and lists what was removed.
     """
-    import pwd
-    if TEST and os.path.realpath(HOME) == os.path.realpath(pwd.getpwuid(os.getuid()).pw_dir):
+    if TEST and os.path.realpath(HOME) == os.path.realpath(real_home()):
         raise Fail("Test mode needs a temporary HOME. Nothing was changed.")
     apps = app_copies()
     agent = os.path.join(HOME, "Library", "LaunchAgents", AGENT_LABEL + ".plist")
@@ -1532,6 +2884,70 @@ def uninstall():
     for c in stop:
         subprocess.run(c, capture_output=True)
     return None
+
+
+def _other_bin_dirs():
+    if IS_WIN:
+        out = []
+        local = os.environ.get("LOCALAPPDATA")
+        if local:
+            out.append(os.path.join(local, "Microsoft", "WindowsApps"))
+        out.append(os.path.join(HOME, "bin"))
+        return out
+    return [os.path.join(HOME, ".local", "bin")]
+
+
+def _own_link(link):
+    """True only when `link` is our link/shim, never a user's own file."""
+    try:
+        if os.path.islink(link):
+            target = os.readlink(link).replace("\\", "/").lower()
+            return ("claude-switch" in target or "claude-accounts" in target
+                    or "claude accounts" in target
+                    or os.path.realpath(link) == os.path.realpath(__file__))
+        if os.path.isfile(link):
+            if os.path.realpath(link) == os.path.realpath(__file__):
+                return True
+            with open(link, "rb") as f:
+                head = f.read(4096).decode("utf-8", "ignore").lower()
+            return "claude-switch" in head or "claude-accounts" in head or "claude accounts" in head
+    except OSError:
+        return False
+    return False
+
+
+def uninstall_links():
+    """Remove our own claude-switch/claude-accounts links in the user's bin folder."""
+    removed = []
+    names = ["claude-switch", "claude-accounts"]
+    if IS_WIN:
+        names = [n + ext for n in names for ext in ("", ".cmd", ".bat", ".exe", ".ps1")]
+    for d in _other_bin_dirs():
+        for name in names:
+            link = os.path.join(d, name)
+            if os.path.lexists(link) and _own_link(link):
+                try:
+                    remove_path(link)
+                except Fail as e:
+                    raise Fail(f"Cannot remove {link}: {e}")
+                removed.append(link)
+    return removed
+
+
+def _uninstall_other():
+    """Windows and Linux: remove only our own CLI links; the app has its own uninstaller."""
+    if TEST and os.path.realpath(HOME) == os.path.realpath(real_home()):
+        raise Fail("Test mode needs a temporary HOME. Nothing was changed.")
+    removed = uninstall_links()
+    log("uninstalled: " + ", ".join(removed))
+    return {"ok": True, "removed": removed, "data": BASE, "backups": BACKUPS,
+            "app": "Use the system uninstaller for the app itself."}
+
+
+def uninstall():
+    if IS_MAC:
+        return _uninstall_macos()
+    return _uninstall_other()
 
 
 APP_NAME = "Claude Accounts.app"
@@ -1577,7 +2993,8 @@ def trash_item(path):
     js = ("ObjC.import('Foundation');var e=$();"
           "if(!$.NSFileManager.defaultManager.trashItemAtURLResultingItemURLError("
           "$.NSURL.fileURLWithPath(" + json.dumps(path) + "),null,e))throw new Error('trash failed')")
-    r = subprocess.run(["/usr/bin/osascript", "-l", "JavaScript", "-e", js], capture_output=True, text=True)
+    r = subprocess.run(["/usr/bin/osascript", "-l", "JavaScript", "-e", js], capture_output=True, text=True,
+                       encoding="utf-8", errors="replace")
     if r.returncode != 0:
         raise Fail(f"Cannot move the app to the Trash: {r.stderr.strip()}")
 
@@ -1592,8 +3009,28 @@ def main(argv):
     elif cmd == "list":
         return cmd_list()
     elif cmd == "switch":
-        rest = [a for a in args if a != "--force"]
-        out = switch(rest[0] if rest else "", force="--force" in args)
+        rest = [a for a in args if a not in ("--force", "--cli", "--no-cli")]
+        cli = True if "--cli" in args else False if "--no-cli" in args else None
+        out = switch(rest[0] if rest else "", force="--force" in args, cli=cli)
+    elif cmd == "cli":
+        require_cli()
+        sub, rest = (args[0] if args else ""), [a for a in args[1:] if a != "--force"]
+        force = "--force" in args
+        if sub == "switch":
+            out = cli_switch(rest[0] if rest else "", force=force)
+        elif sub == "add":
+            out = cli_add(force=force)
+        elif sub == "save":
+            out = cli_save()
+        elif sub == "forget":
+            out = cli_forget(resolve(rest[0] if rest else ""))
+        elif sub == "sessions":
+            out = {"sessions": cli_sessions()}
+        elif sub == "quit-sessions":
+            out = cli_quit_sessions()
+        else:
+            raise Fail("Usage: cli switch <account> [--force] | cli add [--force] | cli save | cli forget <account>"
+                       " | cli sessions | cli quit-sessions")
     elif cmd == "verify":
         out = verify(args[0] if args else "")
     elif cmd == "add":
@@ -1625,7 +3062,7 @@ def main(argv):
         save_settings(s); out = {"ok": True}
     elif cmd == "forget":
         acc = resolve(args[0] if args else "")
-        shutil.rmtree(os.path.join(PROFILES, acc), ignore_errors=True)
+        remove_path(os.path.join(PROFILES, acc))
         log(f"forgot login of {acc}"); out = {"ok": True}
     elif cmd == "remove":
         out = remove(args[0] if args else "")
@@ -1650,20 +3087,25 @@ def main(argv):
         s[args[0]] = v in ("1", "true", "on", "yes") if isinstance(DEFAULTS[args[0]], bool) else int(v)
         save_settings(s); out = {"ok": True}
     elif cmd == "report":
-        app, live = {}, {}
+        app, live, app_version = {}, {}, None
+        usage = "Usage: report [--app-setting <key>=<value>]... [--live-usage <account>=<state>]... [--app-version <v>]"
         for i, a in enumerate(args):
             value = args[i + 1] if i + 1 < len(args) else ""
             if a == "--app-setting":
                 m = re.fullmatch(r"(\w+)=(\w+)", value)
                 if not m:
-                    raise Fail("Usage: report [--app-setting <key>=<value>]... [--live-usage <account>=<state>]...")
+                    raise Fail(usage)
                 app[m[1]] = m[2]
             elif a == "--live-usage":  # from the app: ok or an error type, never a number or a cookie
                 m = re.fullmatch(r"([0-9A-Za-z-]+)=(ok|[a-z]+(?:-\d{3})?)", value)
                 if not m:
-                    raise Fail("Usage: report [--app-setting <key>=<value>]... [--live-usage <account>=<state>]...")
+                    raise Fail(usage)
                 live[m[1]] = m[2]
-        sys.stdout.write(report(app, live)); return 0
+            elif a == "--app-version":  # the host app knows its own version (not from a macOS Info.plist)
+                if not value or value.startswith("--") or len(value) > 40 or any(c in value for c in "\r\n"):
+                    raise Fail(usage)
+                app_version = value
+        sys.stdout.write(report(app, live, app_version)); return 0
     elif cmd == "update-check":
         out = update_check(args[0] if args else "0.0.0")
     elif cmd == "update-install":
@@ -1675,8 +3117,8 @@ def main(argv):
     elif cmd == "usage-cookies":
         if args:
             raise Fail("usage-cookies takes no arguments. Give the Claude Safe Storage password on stdin only.")
-        password = "" if sys.stdin.isatty() else sys.stdin.readline().strip()
-        if not password:
+        password = "" if sys.stdin is None or sys.stdin.isatty() else sys.stdin.readline().strip()
+        if IS_MAC and not password:
             raise Fail("Give the Claude Safe Storage password on stdin.")
         out = usage_cookies(password)
     elif cmd == "open-session":
