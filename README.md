@@ -158,7 +158,8 @@ The install links one command, `claude-switch`. `<account>` is a full account ID
 
 | Command | What it does |
 |---|---|
-| `list` | Table of accounts (the default when you give no command) |
+| `list [--json]` | Table of accounts (the default when you give no command); `--json` prints the same as `status` |
+| `status` | Everything about the accounts, logins and settings, as JSON |
 | `switch <account> [--force] [--cli\|--no-cli]` | Quit Claude, save this login, load the other login, open Claude. `--cli` switches the `claude` CLI too; without either flag, the setting decides |
 | `add [--force]` | Save this login, then open Claude signed out |
 | `sync [--dry-run]` | Two-way sync of session lists between "mine" accounts |
@@ -175,9 +176,9 @@ The install links one command, `claude-switch`. `<account>` is a full account ID
 | `recover` | Finish or roll back a switch that stopped in the middle |
 | `report` | Debug report with no emails and no account IDs |
 | `uninstall` | Remove the app, the login item and the `claude-switch` link (saved desktop and CLI logins and backups stay) |
-| `help` | This table |
+| `help [<command>]` | This table, or the usage of one command (`<command> --help` does the same) |
 
-The app uses more commands that print JSON (`status`, `verify`, `save-login`, `tick`, `usage-cookies`, the update and settings commands); they are not documented for people.
+The app uses more commands that print JSON (`verify`, `save-login`, `tick`, `usage-cookies`, the update and settings commands); they are not documented for people.
 
 Example:
 
@@ -187,6 +188,35 @@ claude-switch sync --dry-run
 ```
 
 Run `claude-switch help` to see this table.
+
+### For scripts and agents
+
+- **Output.** Every command except `list`, `report`, `help` and `uninstall` prints one JSON object on stdout. For the accounts, use `claude-switch list --json`. It contains names and email addresses, but no tokens.
+- **Exit codes.** `0`: done. `1`: failed. `2`: wrong command line, and nothing was changed. An unknown option or an extra argument is always refused.
+- **Errors** go to stderr as `ERROR: <message>`. With `--json` on any command they are one JSON object:
+
+  ```json
+  {"error": {"code": "unknown_account", "message": "Unknown account: zzzz"}}
+  ```
+
+| Code | Meaning |
+|---|---|
+| `usage` | Wrong command line |
+| `unknown_account`, `ambiguous_account` | No account, or more than one, starts with that ID |
+| `no_saved_login` | No desktop login or CLI login is saved for the account |
+| `account_in_use` | `remove`: the desktop app or the CLI uses the account now |
+| `no_backup` | No backup has that name |
+| `no_mine_accounts` | `sync`: no account is marked as mine |
+| `cli_running` | `claude` runs in a terminal; quit it first |
+| `cli_signed_out` | The `claude` CLI is not signed in |
+| `busy` | Another switch or save runs now; try again in a moment |
+| `recovery_needed` | A switch stopped in the middle; run `recover` |
+| `unknown_layout` | This Claude version stores its login in an unknown way |
+| `unsupported` | Not available on this system |
+| `failed` | Any other error; read the message |
+
+`switch` and `add` quit the Claude desktop app. An agent that runs inside the desktop app stops with it.
+A new sign-in always needs a person.
 
 ## The claude CLI
 

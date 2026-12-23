@@ -5,7 +5,8 @@ Saves the Claude desktop login of each account so you can switch back without
 signing in again, and can share sessions across accounts.
 
 Commands:
-  list                        human-readable table (default when no command is given)
+  list [--json]               table of accounts (default when no command is given); --json: same as status
+  status                      everything about the accounts, logins and settings, as JSON
   switch <account> [--force] [--cli|--no-cli]
                               quit Claude, save this login, load <account>, open Claude
                               (--cli: switch the claude CLI too; default: the cliOnSwitch setting)
@@ -24,11 +25,17 @@ Commands:
   recover                     finish or roll back a switch that stopped in the middle
   report [--app-setting k=v]  debug report as text, with no emails and no account IDs
   uninstall                   remove the claude-switch link (on macOS also the app and login item); keeps saved logins and backups
-  help                        this text
+  help [<command>]            this text, or the usage of one command (also: <command> --help)
 
-Used by the app (JSON, not documented): status, verify, save-login, tick, usage-cookies, remove, label, mine, not-mine, hide, unhide, pin, unpin, order, set, open-session, open-claude, update-check, update-install
+Used by the app (JSON, not documented): verify, save-login, tick, usage-cookies, remove, label, mine, not-mine, hide, unhide, pin, unpin, order, set, open-session, open-claude, update-check, update-install
 
 <account> is a full account UUID or its first 8 characters.
+
+For scripts and agents: every command but list, report, help and uninstall prints one JSON object on
+stdout. Exit codes: 0 done, 1 failed, 2 wrong command line (nothing was changed). Errors go to stderr as
+"ERROR: <message>". With --json they are {"error": {"code": "...", "message": "..."}}. Codes: usage,
+unknown_account, ambiguous_account, no_saved_login, account_in_use, no_backup, no_mine_accounts,
+cli_running, cli_signed_out, busy, recovery_needed, unknown_layout, unsupported, failed (any other).
 
 claude CLI logins: never type /logout in claude. It ends the login on the server, and the saved copy
 stops working too. To add an account, use `cli add`, then /login. Quit every claude session before a
@@ -234,11 +241,17 @@ os.makedirs(PROFILES, exist_ok=True)
 
 
 class Fail(Exception):
-    pass
+    """An error for the user. `code` is for scripts (--json); the list is in the text of `help`."""
+    code = "failed"
+
+    def __init__(self, message, code=None):
+        super().__init__(message)
+        self.code = code or self.code
 
 
 class Busy(Fail):
     """The lock is held: a switch, the 5-minute tick or another engine task runs now."""
+    code = "busy"
 
 
 # ---------- small helpers ----------
@@ -569,10 +582,12 @@ def known_accounts():
 
 def resolve(acc):
     if not acc:
-        raise Fail("Give an account ID.")
+        raise Fail("Give an account ID.", "usage")
     m = [a for a in known_accounts() if a == acc or a.startswith(acc)]
-    if len(m) != 1:
-        raise Fail(f"Unknown or unclear account: {acc}")
+    if not m:
+        raise Fail(f"Unknown account: {acc}", "unknown_account")
+    if len(m) > 1:
+        raise Fail(f"More than one account starts with {acc}. Give more characters of the ID.", "ambiguous_account")
     return m[0]
 
 
@@ -604,7 +619,8 @@ def pending():
 
 def require_no_pending():
     if pending():
-        raise Fail("A switch stopped in the middle. Run recover first. The app does this by itself when it starts.")
+        raise Fail("A switch stopped in the middle. Run recover first. The app does this by itself when it starts.",
+                   "recovery_needed")
 
 
 def end_journal():
@@ -729,7 +745,8 @@ def guard(force):
     probs = layout_problems()
     if probs and not force:
         raise Fail(f"Claude {v or '(unknown version)'} stores its login in a way this app does not know: "
-                   + "; ".join(probs) + ". Nothing was changed. Update Claude Accounts, or use --force at your own risk.")
+                   + "; ".join(probs) + ". Nothing was changed. Update Claude Accounts, or use --force at your own risk.",
+                   "unknown_layout")
     warn = None
     if v not in tested_versions():
         warn = f"Claude {v or '(unknown version)'} is not tested yet. Its login layout looks the same, so the switch ran."
@@ -1147,7 +1164,7 @@ CLI_UNSUPPORTED = "Switching the claude CLI login works only on macOS in this ve
 
 def require_cli():
     if not CLI_SUPPORTED:
-        raise Fail(CLI_UNSUPPORTED)
+        raise Fail(CLI_UNSUPPORTED, "unsupported")
 
 
 SECURITY_LINE_MAX = 4000  # `security -i` cuts longer lines
@@ -1416,7 +1433,7 @@ def cli_switch(target, force=False, resolved=False):
     require_no_pending()
     why = cli_refusal(target)
     if why and not (force and why.startswith("claude runs")):
-        raise Fail(why)
+        raise Fail(why, "cli_running" if why.startswith("claude runs") else "no_saved_login")
     if cli_current() == target and cli_live_creds().get("claudeAiOauth"):
         return {"ok": True, "account": target, "unchanged": True}
     with lock():
@@ -1439,7 +1456,7 @@ CLI_ADD_WARNING = ("The claude CLI is signed out on this Mac only. Run claude an
 def cli_add(force=False):
     require_no_pending()
     if cli_running() and not force:
-        raise Fail("claude runs in a terminal. Quit every claude session first.")
+        raise Fail("claude runs in a terminal. Quit every claude session first.", "cli_running")
     with lock():
         cli_config_to_change()  # stop before the first change when the file cannot be read
         saved = cli_save_live("switch")
@@ -1455,10 +1472,10 @@ def cli_add(force=False):
 def cli_save():
     with lock():
         if pending():
-            raise Fail("A switch is not finished. Run recover first.")
+            raise Fail("A switch is not finished. Run recover first.", "recovery_needed")
         acc = cli_save_live("manual")
     if not acc:
-        raise Fail("The claude CLI is not signed in. Run claude, then /login.")
+        raise Fail("The claude CLI is not signed in. Run claude, then /login.", "cli_signed_out")
     return {"ok": True, "account": acc}
 
 
@@ -2128,7 +2145,7 @@ def restore(name):
     require_no_pending()
     b = next((b for b in list_backups() if b["name"] == name), None)
     if not b:
-        raise Fail(f"No backup named {name}.")
+        raise Fail(f"No backup named {name}.", "no_backup")
     if b["kind"] == "removed":
         return restore_removed(name)
     with lock():
@@ -2386,7 +2403,8 @@ def switch(target, force=False, cli=None):
     target = resolve(target)
     require_no_pending()
     if not profile_meta(target):
-        raise Fail("No desktop login is saved for this account. Click Add login, choose Desktop app, and sign in with it one time.")
+        raise Fail("No desktop login is saved for this account. Click Add login, choose Desktop app, and sign in with it one time.",
+                   "no_saved_login")
     version, warn = guard(force)
     with lock():
         log(f"switch to {target}")
@@ -2558,9 +2576,11 @@ def remove(acc):
     with lock():  # check inside the lock: a running switch changes the current account
         require_no_pending()
         if acc == current_account():
-            raise Fail("The desktop app uses this account. Switch the desktop app to another account first, then remove it.")
+            raise Fail("The desktop app uses this account. Switch the desktop app to another account first, then remove it.",
+                       "account_in_use")
         if acc == cli_current():
-            raise Fail("The claude CLI uses this account. Switch the CLI to another account first, then remove it.")
+            raise Fail("The claude CLI uses this account. Switch the CLI to another account first, then remove it.",
+                       "account_in_use")
         log(f"remove account {acc}")
         name = f"removed-{datetime.datetime.now():%Y%m%d-%H%M%S}-{acc[:8]}"
         dest = os.path.join(BACKUPS, name)
@@ -2674,7 +2694,7 @@ def recover():
 
 def sync_cmd(dry):
     if not owned():
-        raise Fail("No account is marked as mine. Mark your own accounts first.")
+        raise Fail("No account is marked as mine. Mark your own accounts first.", "no_mine_accounts")
     if dry:
         return sync_sessions(dry=True)
     require_no_pending()
@@ -3012,12 +3032,85 @@ def trash_item(path):
         raise Fail(f"Cannot move the app to the Trash: {r.stderr.strip()}")
 
 
+# The arguments of each command. parse_args() reads the options and the number of arguments from this
+# text, so a command takes only what its usage line shows. --help and --json work with every command.
+USAGE = {
+    "list": "[--json]", "status": "", "switch": "<account> [--force] [--cli|--no-cli]", "add": "[--force]",
+    "sync": "[--dry-run]", "backup": "", "backups": "", "restore": "<name>", "forget": "<account>",
+    "cli switch": "<account> [--force]", "cli add": "[--force]", "cli save": "", "cli forget": "<account>",
+    "cli sessions": "", "cli quit-sessions": "", "recover": "", "uninstall": "",
+    "report": "[--app-setting <key>=<value>]... [--live-usage <account>=<state>]... [--app-version <v>]",
+    "verify": "<account>", "save-login": "<account>", "tick": "", "usage-cookies": "", "remove": "<account>",
+    "label": "[<account>] <name>", "mine": "<account>", "not-mine": "<account>", "hide": "<account>",
+    "unhide": "<account>", "pin": "<account>", "unpin": "<account>", "order": "[<account>...]",
+    "set": "<setting> <value>", "open-session": "<session>", "open-claude": "",
+    "update-check": "[<version>]", "update-install": "<tag>",
+}
+OWN_ARGS = ("report", "usage-cookies")  # these check their arguments in main()
+
+
+def usage_line(name):
+    return f"Usage: claude-switch {name} {USAGE[name]}".rstrip()
+
+
+def command_help(name):
+    """The usage line of one command and its lines in the help text, or None for an unknown command."""
+    if name == "cli":
+        return "\n".join(usage_line(n) for n in USAGE if n.startswith("cli "))
+    if name not in USAGE:
+        return None
+    m = re.search(rf"^  {name} (?:.*\n)(?: {{10,}}.*\n)*", __doc__, re.M)
+    return usage_line(name) + ("\n\n" + m[0].rstrip() if m else "")
+
+
+def parse_args(cmd, args):
+    """Check the arguments before anything runs. Returns (args without --json, help text or None).
+    An unknown option must never be ignored: `add --help` or `sync --dryrun` would do the real thing."""
+    name = cmd
+    if cmd == "cli":
+        sub = args[0] if args else ""
+        if sub in ("-h", "--help"):
+            return args, command_help("cli")
+        name = f"cli {sub}"
+        if name not in USAGE:
+            raise Fail((f"Unknown command: {name}\n" if sub else "") + command_help("cli"), "usage")
+        args = args[1:]
+    elif name not in USAGE:
+        raise Fail(f"Unknown command: {name}. Run claude-switch help.", "usage")
+    # A name can be any text, also "--json": only the first argument of `label` can be an option.
+    options, text = (args[:1], args[1:]) if name == "label" else (args, [])
+    if "-h" in options or "--help" in options:
+        return args, command_help(name)
+    args = [a for a in options if a != "--json"] + text
+    if name not in OWN_ARGS:
+        spec = USAGE[name]
+        allowed = re.findall(r"--[a-z-]+", spec)
+        unknown = [a for a in options if a.startswith("-") and a != "--json" and a not in allowed]
+        if unknown:
+            raise Fail(f"Unknown option: {unknown[0]}\n{usage_line(name)}", "usage")
+        given = len([a for a in args if a not in allowed])
+        needed = len(re.findall(r"(?<!\[)<", spec))
+        if given < needed or ("..." not in spec and given > spec.count("<")):
+            raise Fail(f"{'Missing' if given < needed else 'Too many'} arguments.\n{usage_line(name)}", "usage")
+        if "--cli" in args and "--no-cli" in args:
+            raise Fail(f"Use --cli or --no-cli, not both.\n{usage_line(name)}", "usage")
+    return ([sub] if cmd == "cli" else []) + args, None
+
+
 def main(argv):
     cmd, args = (argv[1] if len(argv) > 1 else "list"), argv[2:]
     if cmd in ("help", "-h", "--help"):
-        print(__doc__); return 0
+        topic = " ".join(args)
+        text = command_help(topic) if topic else __doc__
+        if text is None:
+            raise Fail(f"Unknown command: {topic}. Run claude-switch help.", "usage")
+        print(text); return 0
+    as_json = "--json" in args
+    args, text = parse_args(cmd, args)
+    if text:
+        print(text); return 0
     s = settings()
-    if cmd == "status":
+    if cmd == "status" or (cmd == "list" and as_json):
         out = status()
     elif cmd == "list":
         return cmd_list()
@@ -3041,9 +3134,6 @@ def main(argv):
             out = {"sessions": cli_sessions()}
         elif sub == "quit-sessions":
             out = cli_quit_sessions()
-        else:
-            raise Fail("Usage: cli switch <account> [--force] | cli add [--force] | cli save | cli forget <account>"
-                       " | cli sessions | cli quit-sessions")
     elif cmd == "verify":
         out = verify(args[0] if args else "")
     elif cmd == "add":
@@ -3095,28 +3185,30 @@ def main(argv):
         save_settings(s); out = {"ok": True}
     elif cmd == "set":
         if len(args) != 2 or args[0] not in DEFAULTS or args[0] in LIST_KEYS:
-            raise Fail("Usage: set <" + "|".join(k for k in DEFAULTS if k not in LIST_KEYS) + "> <value>")
+            raise Fail("Usage: set <" + "|".join(k for k in DEFAULTS if k not in LIST_KEYS) + "> <value>", "usage")
         v = args[1].lower()
         s[args[0]] = v in ("1", "true", "on", "yes") if isinstance(DEFAULTS[args[0]], bool) else int(v)
         save_settings(s); out = {"ok": True}
     elif cmd == "report":
         app, live, app_version = {}, {}, None
-        usage = "Usage: report [--app-setting <key>=<value>]... [--live-usage <account>=<state>]... [--app-version <v>]"
+        usage = usage_line("report")
+        if any(a not in ("--app-setting", "--live-usage", "--app-version") for a in args[::2]):
+            raise Fail(usage, "usage")
         for i, a in enumerate(args):
             value = args[i + 1] if i + 1 < len(args) else ""
             if a == "--app-setting":
                 m = re.fullmatch(r"(\w+)=(\w+)", value)
                 if not m:
-                    raise Fail(usage)
+                    raise Fail(usage, "usage")
                 app[m[1]] = m[2]
             elif a == "--live-usage":  # from the app: ok or an error type, never a number or a cookie
                 m = re.fullmatch(r"([0-9A-Za-z-]+)=(ok|[a-z]+(?:-\d{3})?)", value)
                 if not m:
-                    raise Fail(usage)
+                    raise Fail(usage, "usage")
                 live[m[1]] = m[2]
             elif a == "--app-version":  # the host app knows its own version (not from a macOS Info.plist)
                 if not value or value.startswith("--") or len(value) > 40 or any(c in value for c in "\r\n"):
-                    raise Fail(usage)
+                    raise Fail(usage, "usage")
                 app_version = value
         sys.stdout.write(report(app, live, app_version)); return 0
     elif cmd == "update-check":
@@ -3129,7 +3221,8 @@ def main(argv):
             return 0
     elif cmd == "usage-cookies":
         if args:
-            raise Fail("usage-cookies takes no arguments. Give the Claude Safe Storage password on stdin only.")
+            raise Fail("usage-cookies takes no arguments. Give the Claude Safe Storage password on stdin only.",
+                       "usage")
         password = "" if sys.stdin is None or sys.stdin.isatty() else sys.stdin.readline().strip()
         if IS_MAC and not password:
             raise Fail("Give the Claude Safe Storage password on stdin.")
@@ -3138,8 +3231,6 @@ def main(argv):
         open_claude(); out = {"ok": True}
     elif cmd == "open-session":
         open_claude(f"claude://claude.ai/epitaxy/{args[0]}"); out = {"ok": True}
-    else:
-        print(__doc__); return 1
     print(json.dumps(out))
     return 0
 
@@ -3149,5 +3240,6 @@ if __name__ == "__main__":
         sys.exit(main(sys.argv))
     except Fail as e:
         log(f"ERROR {e}")
-        print(f"ERROR: {e}", file=sys.stderr)
-        sys.exit(1)
+        print(json.dumps({"error": {"code": e.code, "message": str(e)}}) if "--json" in sys.argv[2:]
+              else f"ERROR: {e}", file=sys.stderr)
+        sys.exit(2 if e.code == "usage" else 1)

@@ -5,7 +5,7 @@ platforms. The macOS paths are the original code moved into `_macos_*` / `*_maco
 functions; Linux and Windows add their own branches. The hard rule of ARCHITECTURE.md
 stands everywhere: **only the engine changes files**; the host app spawns it as a child
 process with `PATH` pinned to system directories, reads JSON on stdout, reads
-`ERROR: ...` on stderr with exit 1, and passes secrets (macOS only) on stdin.
+`ERROR: ...` on stderr with exit 1 (2 for a wrong command line), and passes secrets (macOS only) on stdin.
 
 ## Paths and environment overrides
 

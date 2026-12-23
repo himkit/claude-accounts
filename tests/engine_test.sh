@@ -574,4 +574,49 @@ check "a stale sign-in after the switch fails verify" 'echo "$out" | grep -q "\"
 check "...and names Claude Code" 'echo "$out" | grep -q "Claude Code"'
 rm -f "$K/app/.running"
 
+echo "arguments: a wrong command line changes nothing"
+G="$T/agent"; mkdir -p "$G/u" "$G/app/claude-code-sessions/AAAAAAAA-1/org1" "$G/app/claude-code-sessions/ABBBBBBB-2/org2"
+aenv() { CLAUDE_APP_DIR="$G/app" CLAUDE_SWITCH_HOME="$G/home" CLAUDE_SWITCH_BACKUPS="$G/backups" HOME="$G/u" FAKE_KEYCHAIN="$G/keychain.json" "$ENGINE" "$@" 2>"$T/err"; }
+A_SAVED="$A"; A="$G/app"; login_as AAAAAAAA-1 cookieA; A="$A_SAVED"
+aenv mine AAAAAAAA >/dev/null; aenv mine ABBBBBBB >/dev/null
+echo '{"sessionId":"local_a1"}' > "$G/app/claude-code-sessions/AAAAAAAA-1/org1/local_a1.json"
+snap() { (cd "$G" && find . -type f ! -name switch.log ! -name lock -exec shasum {} + | sort); }
+snap > "$T/before"
+same() { snap | cmp -s - "$T/before"; }
+code() { aenv "$@" >"$T/out"; echo $?; }
+errcode() { /usr/bin/python3 -c "import json;print(json.load(open('$T/err'))['error']['code'])"; }
+for c in "add" "sync" "backup" "recover" "uninstall" "switch" "cli add" "cli switch" "cli quit-sessions" "forget" "remove" "restore" "label" "usage-cookies"; do
+  check "$c --help prints its usage only" '[ "$(code $c --help)" = 0 ] && grep -q "^Usage: claude-switch $c" "$T/out" && same'
+done
+check "an unknown option is refused (add --forse)" '[ "$(code add --forse)" = 2 ] && grep -q "^ERROR: Unknown option: --forse" "$T/err" && [ ! -s "$T/out" ] && same'
+check "sync --dryrun does not sync" '[ "$(code sync --dryrun)" = 2 ] && same'
+check "cli add --dry-run does not sign out" '[ "$(code cli add --dry-run)" = 2 ] && same'
+check "an extra argument is refused" '[ "$(code add AAAAAAAA)" = 2 ] && same'
+check "a missing argument is refused" '[ "$(code open-session)" = 2 ] && grep -q "Usage: claude-switch open-session" "$T/err"'
+check "--cli with --no-cli is refused" '[ "$(code switch ABBBBBBB --cli --no-cli)" = 2 ] && same'
+check "report refuses an unknown option" '[ "$(code report --frob)" = 2 ] && [ ! -s "$T/out" ]'
+check "an unknown command goes to stderr" '[ "$(code frob)" = 2 ] && grep -q "Unknown command: frob" "$T/err" && [ ! -s "$T/out" ]'
+check "an unknown cli command goes to stderr" '[ "$(code cli frob)" = 2 ] && grep -q "Unknown command: cli frob" "$T/err"'
+check "help <command> works too" 'aenv help sync | grep -q "^Usage: claude-switch sync \[--dry-run\]" && aenv help cli add | grep -q "^Usage: claude-switch cli add"'
+check "a name may look like an option" '[ "$(code label AAAAAAAA --json)" = 0 ] && aenv status | grep -q "\"name\": \"--json\"" && [ "$(code label AAAAAAAA "")" = 0 ]'
+
+echo "--json"
+check "list --json is the JSON of status" 'aenv list --json | /usr/bin/python3 -c "import json,sys;d=json.load(sys.stdin);sys.exit(not(d[\"current\"]==\"AAAAAAAA-1\" and len(d[\"accounts\"])==2))"'
+check "list without --json is still the table" 'aenv list | grep -q "ACCOUNT"'
+check "without --json an error is text" '[ "$(code switch ZZZZ)" = 1 ] && grep -q "^ERROR: Unknown account: ZZZZ" "$T/err"'
+check "unknown_account" '[ "$(code switch ZZZZ --json)" = 1 ] && [ "$(errcode)" = unknown_account ] && [ ! -s "$T/out" ]'
+check "ambiguous_account" '[ "$(code switch A --json)" = 1 ] && [ "$(errcode)" = ambiguous_account ]'
+check "no_saved_login" '[ "$(code switch ABBBBBBB --json)" = 1 ] && [ "$(errcode)" = no_saved_login ]'
+check "usage" '[ "$(code add --json --frob)" = 2 ] && [ "$(errcode)" = usage ]'
+check "no_backup" '[ "$(code restore none --json)" = 1 ] && [ "$(errcode)" = no_backup ]'
+check "account_in_use" '[ "$(code remove AAAAAAAA --json)" = 1 ] && [ "$(errcode)" = account_in_use ]'
+echo '{"step":"saved","op":"switch","target":"ABBBBBBB-2"}' > "$G/home/journal.json"
+check "recovery_needed" '[ "$(code add --json)" = 1 ] && [ "$(errcode)" = recovery_needed ]'
+rm -f "$G/home/journal.json"
+check "busy" '/usr/bin/python3 -c "import fcntl,subprocess,sys;f=open(\"$G/home/lock\",\"w\");fcntl.flock(f,fcntl.LOCK_EX);sys.exit(subprocess.call([\"bash\",\"-c\",sys.argv[1]]))" "CLAUDE_APP_DIR=\"$G/app\" CLAUDE_SWITCH_HOME=\"$G/home\" CLAUDE_SWITCH_BACKUPS=\"$G/backups\" HOME=\"$G/u\" \"$ENGINE\" add --json 2>\"$T/err\""; [ "$(errcode)" = busy ]'
+touch "$G/u/.cli-running"
+check "cli_running" '[ "$(code cli add --json)" = 1 ] && [ "$(errcode)" = cli_running ]'
+rm -f "$G/u/.cli-running"
+check "cli_signed_out" '[ "$(code cli save --json)" = 1 ] && [ "$(errcode)" = cli_signed_out ]'
+
 echo; echo "$pass passed, $fail failed"; [ "$fail" = 0 ]
