@@ -3,6 +3,7 @@ import { useAppStore } from "~/store";
 import { Toggle } from "~/components/controls";
 import { accountTitle } from "~/core/format";
 import { ownedAccounts } from "~/core/logic";
+import { Button } from "~/components/ui";
 
 /** Sync tab: the switch toggle, a manual sync, and the three safety rules. */
 export function SyncTab() {
@@ -36,14 +37,12 @@ export function SyncTab() {
         </ul>
       )}
       <div className="mt-3 flex items-center gap-3">
-        <button
-          type="button"
+        <Button
           disabled={busy}
           onClick={() => void s.syncNow()}
-          className="flex items-center gap-1.5 rounded-md border border-line bg-surface px-2.5 py-1 text-[12px] text-ink hover:bg-wash disabled:opacity-45"
         >
           <RefreshCw size={14} /> Sync now
-        </button>
+        </Button>
         <span className="text-[12px] text-secondary">
           {s.status?.settings.syncConfirmed ? "You confirmed a sync before." : "The first sync shows a preview."}
         </span>

@@ -1,6 +1,7 @@
 import { useAppStore } from "~/store";
 import { Toggle } from "~/components/controls";
 import { SHORTCUT_ACCELERATORS } from "~/core/shortcuts";
+import { cliSupported } from "~/core/logic";
 import type { ShortcutKey } from "~/core/types";
 
 /** The keys of a shortcut as they are registered, for example Ctrl Alt Shift C. */
@@ -17,6 +18,7 @@ export function GeneralTab() {
   const s = useAppStore();
   const st = s.status;
   const live = st?.settings.liveUsage ?? null;
+  const cli = st !== null && cliSupported(st);
 
   return (
     <div className="max-w-[560px]">
@@ -36,11 +38,23 @@ export function GeneralTab() {
       <div className="my-1 border-t border-line" />
       <Toggle
         label="Save logins automatically"
-        help="Every 5 minutes, save the login Claude uses now."
+        help={cli ? "Every 5 minutes, save the desktop login and the CLI login in use." : "Every 5 minutes, save the login Claude uses now."}
         checked={st?.settings.autoSaveLogins ?? true}
         disabled={!st || s.busy !== null}
         onChange={(v) => void s.set("autoSaveLogins", v)}
       />
+      {cli && (
+        <>
+          <div className="my-1 border-t border-line" />
+          <Toggle
+            label="Switch the CLI with the desktop app"
+            help="When you choose an account for the desktop app, the CLI follows if it has a login for that account. You see both before the switch and can change the CLI back. Off by default."
+            checked={st?.settings.cliOnSwitch ?? false}
+            disabled={!st || s.busy !== null}
+            onChange={(v) => void s.set("cliOnSwitch", v)}
+          />
+        </>
+      )}
       <div className="my-1 border-t border-line" />
       <div className="py-1.5">
         <p className="text-[13px] text-ink">Shortcuts</p>

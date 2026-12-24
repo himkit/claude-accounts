@@ -1,8 +1,9 @@
-import { ArrowDown, ArrowUp, Pin, UserPlus } from "lucide-react";
+import { ArrowDown, ArrowUp, Pin, SquareTerminal, UserPlus } from "lucide-react";
 import { useAppStore } from "~/store";
 import { useUiStore } from "~/store/ui";
 import {
   accountTitle,
+  cliLoginText,
   lastLimitText,
   loginText,
   planText,
@@ -10,12 +11,13 @@ import {
   shortTitle,
   switchedText,
 } from "~/core/format";
-import { moveTarget } from "~/core/logic";
+import { cliCurrent, cliSaved, cliSupported, moveTarget } from "~/core/logic";
 import type { Account } from "~/core/types";
 import { Avatar } from "~/components/Avatar";
 import { RowMenu } from "~/components/RowMenu";
 import { accountMenuItems } from "~/components/accountMenu";
 import { UsageCell } from "~/components/UsageBars";
+import { Button } from "~/components/ui";
 
 function MiniSwitch({
   label,
@@ -58,6 +60,7 @@ export function AccountsTab() {
   const rows = s.accounts; // hidden accounts too: Show turns them on again here
   const busy = s.busy !== null;
   const liveOn = s.status?.settings.liveUsage === true;
+  const cli = s.status !== null && cliSupported(s.status);
 
   const move = (a: Account, dir: -1 | 1) => {
     const to = moveTarget(rows.map((r) => r.id), a.id, dir);
@@ -66,14 +69,22 @@ export function AccountsTab() {
 
   const footer = (
     <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
-      <button
-        type="button"
+      <div className="flex flex-wrap items-center gap-2">
+      <Button
         disabled={busy}
-        onClick={() => ui.openDialog({ kind: "add" })}
-        className="flex items-center gap-1.5 rounded-md border border-line bg-surface px-2.5 py-1 text-[12px] text-ink hover:bg-wash disabled:opacity-45"
+        onClick={() => void s.openSignIn("desktop")}
       >
         <UserPlus size={14} /> Add account…
-      </button>
+      </Button>
+      {cli && (
+        <Button
+          disabled={busy}
+          onClick={() => void s.openSignIn("cli")}
+        >
+          <SquareTerminal size={14} /> Add CLI login…
+        </Button>
+      )}
+      </div>
       <p className="text-[12px] text-secondary">
         Sort with the arrows. Only accounts marked as mine take part in sync.
       </p>
@@ -100,6 +111,7 @@ export function AccountsTab() {
             <th scope="col" className="whitespace-nowrap px-1.5 font-medium">Switched</th>
             <th scope="col" className="whitespace-nowrap px-1.5 font-medium">{liveOn ? "Usage" : "Limit"}</th>
             <th scope="col" className="whitespace-nowrap px-1.5 font-medium">Login</th>
+            {cli && <th scope="col" className="whitespace-nowrap px-1.5 font-medium">CLI</th>}
             <th scope="col" className="whitespace-nowrap px-1.5 font-medium">Mine</th>
             <th scope="col" className="whitespace-nowrap px-1.5 font-medium">Show</th>
             <th scope="col" className="px-1 font-medium">
@@ -120,9 +132,9 @@ export function AccountsTab() {
                     <div className="min-w-0">
                       <p className="flex items-center gap-1 text-[13px] font-medium text-ink" title={accountTitle(a)}>
                         <span className="truncate">{accountTitle(a)}</span>
-                        {s.isPinned(a) && <Pin size={11} className="shrink-0 text-faint" aria-label="Pinned" />}
+                        {s.isPinned(a) && <Pin size={11} className="shrink-0 text-secondary" aria-label="Pinned" />}
                       </p>
-                      <p className="truncate text-[11px] text-faint">{settingsSubtitle(a)}</p>
+                      <p className="truncate text-[11px] text-secondary">{settingsSubtitle(a)}</p>
                     </div>
                   </div>
                 </td>
@@ -135,6 +147,11 @@ export function AccountsTab() {
                 <td className="whitespace-nowrap px-1.5 py-2 text-secondary" title={loginText(a)}>
                   {a.savedLogin ? (a.current ? "Active" : "Saved") : "—"}
                 </td>
+                {cli && (
+                  <td className="whitespace-nowrap px-1.5 py-2 text-secondary" title={cliLoginText(a)}>
+                    {cliCurrent(a) ? "Active" : cliSaved(a) ? "Saved" : "—"}
+                  </td>
+                )}
                 <td className="px-1.5 py-2">
                   <MiniSwitch
                     label={`Mine: ${shortTitle(a)}`}
@@ -147,7 +164,7 @@ export function AccountsTab() {
                   <MiniSwitch
                     label={`Show: ${shortTitle(a)}`}
                     checked={!a.hidden}
-                    disabled={busy || (a.current && !a.hidden)}
+                    disabled={busy || ((a.current || cliCurrent(a)) && !a.hidden)}
                     onChange={(v) => void s.setHidden(a, !v)}
                   />
                 </td>

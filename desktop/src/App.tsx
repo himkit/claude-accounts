@@ -1,20 +1,21 @@
+import { useEffect } from "react";
 import { useAppStore } from "~/store";
 import { useUiStore } from "~/store/ui";
 import {
-  addAccountConfirm,
+  cliForgetConfirm,
   forgetConfirm,
   installUpdateConfirm,
   removeConfirmation,
   renamePrompt,
   restoreConfirm,
-  signInToSaveConfirm,
-  switchConfirm,
   syncPreviewLines,
   uninstallConfirm,
 } from "~/core/copy";
 import { ConfirmDialog, PromptDialog } from "~/components/Dialog";
+import { hasChoice } from "~/core/logic";
 import { MainView } from "./views/MainView";
 import { SettingsView } from "./views/SettingsView";
+import { SignInSheet } from "./views/SignInSheet";
 import { WelcomeView } from "./views/WelcomeView";
 
 /** All modal dialogs, driven by store state. Only one shows at a time. */
@@ -24,21 +25,6 @@ function Dialogs() {
   const d = ui.dialog;
   const close = ui.closeDialog;
   const busy = s.busy !== null;
-
-  if (s.pendingSwitch) {
-    const a = s.pendingSwitch;
-    const t = switchConfirm(a);
-    return (
-      <ConfirmDialog
-        title={t.title}
-        text={t.text}
-        ok={t.ok}
-        busy={busy}
-        onCancel={() => s.cancelSwitch()}
-        onOk={() => void s.confirmSwitch()}
-      />
-    );
-  }
 
   if (s.syncPreview) {
     const t = s.syncPrompt();
@@ -103,22 +89,6 @@ function Dialogs() {
     );
   }
 
-  if (d.kind === "add") {
-    return (
-      <ConfirmDialog
-        title={addAccountConfirm.title}
-        text={addAccountConfirm.text}
-        ok={addAccountConfirm.ok}
-        busy={busy}
-        onCancel={close}
-        onOk={() => {
-          close();
-          void s.addAccount();
-        }}
-      />
-    );
-  }
-
   if (d.kind === "restore") {
     const b = s.backups.find((x) => x.name === d.name);
     if (!b) return null;
@@ -159,18 +129,19 @@ function Dialogs() {
     );
   }
 
-  if (d.kind === "signin") {
-    const t = signInToSaveConfirm(a);
+  if (d.kind === "cliForget") {
+    const t = cliForgetConfirm(a, s.status?.cliStore);
     return (
       <ConfirmDialog
         title={t.title}
         text={t.text}
         ok={t.ok}
+        destructive
         busy={busy}
         onCancel={close}
         onOk={() => {
           close();
-          void s.signInToSave(a);
+          void s.cliForget(a);
         }}
       />
     );
@@ -215,16 +186,24 @@ export default function App() {
   const s = useAppStore();
   const ui = useUiStore();
   const showWelcome = !s.welcomeDone || ui.guideOpen;
+  // The switch lives under the table of the main view: go there when one starts elsewhere (the shortcut,
+  // or "go back" in a sign-in that was opened from Settings).
+  const { choice } = s;
+  const running = s.flow?.kind === "run";
+  const { setView } = ui;
+  useEffect(() => {
+    if (running || hasChoice(choice)) setView("main");
+  }, [running, choice, setView]);
+  const switching = s.flow !== null || hasChoice(choice);
 
   return (
     <div className="h-full min-h-[560px] min-w-[860px] bg-canvas text-ink">
-      {showWelcome ? (
-        <WelcomeView onDone={() => {}} />
-      ) : ui.view === "settings" ? (
-        <SettingsView />
-      ) : (
-        <MainView />
-      )}
+      <div className="h-full" inert={s.signIn !== null}>
+        <div className="h-full" inert={showWelcome && !switching}>{ui.view === "settings" ? <SettingsView /> : <MainView />}</div>
+        {/* The guide steps aside for a switch, for example "go back" in a sign-in started from the guide. */}
+        {showWelcome && <div hidden={switching}><WelcomeView onDone={() => {}} /></div>}
+      </div>
+      {s.signIn && <SignInSheet flow={s.signIn} />}
       <Dialogs />
     </div>
   );

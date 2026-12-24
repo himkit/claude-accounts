@@ -52,18 +52,21 @@ export function panelTitle(a: Account): string {
   return a.details?.displayName ?? accountTitle(a);
 }
 
-/** Line 2: email · organization, omitting what is missing or already in line 1. Null when nothing is left. */
-export function panelSubtitle(a: Account): string | null {
-  const email = a.details?.email && !panelTitle(a).includes(a.details.email) ? a.details.email : null;
-  const parts = [email, a.details?.orgName].filter((p): p is string => p != null);
-  return parts.length === 0 ? null : parts.join(" · ");
+/** The name in the table and in sentences: the display name, or the title when another account has the same one. */
+export function accountLabel(a: Account, all: Account[]): string {
+  const name = panelTitle(a);
+  return all.some((x) => x.id !== a.id && panelTitle(x) === name) ? accountTitle(a) : name;
 }
 
-/** Plan, organization, then email (when the title does not already have it). Null when none is known. */
-export function detailsLine(a: Account): string | null {
-  const email = a.details?.email && !a.name.includes(a.details.email) ? a.details.email : null;
-  const parts = [a.details?.plan, a.details?.orgName, email].filter((p): p is string => p != null);
-  return parts.length === 0 ? null : parts.join(" · ");
+/** `accountLabel` for an ID, also when the account is not in the list (any more). */
+export function labelOf(id: string, all: Account[]): string {
+  const a = all.find((x) => x.id === id);
+  return a ? accountLabel(a, all) : id.slice(0, 8);
+}
+
+/** Line 2: plan and organization. */
+export function planLine(a: Account): string {
+  return [a.details?.plan, a.details?.orgName].filter(Boolean).join(", ") || "Plan unknown";
 }
 
 /** Second line in Settings → Accounts: display name, email (when not in the title), short ID. */
@@ -78,11 +81,6 @@ export function shortTitle(a: Account): string {
   if (a.name === "") return a.id.slice(0, 4);
   const first = a.name.split(/[\s@()]+/).filter(Boolean)[0] ?? a.name;
   return first.slice(0, 12);
-}
-
-/** Show "Sign in to save": no saved login, and not the account Claude uses now. */
-export function needsSignInToSave(a: Account): boolean {
-  return !a.savedLogin && !a.current;
 }
 
 export function initials(a: Account): string {
@@ -108,8 +106,14 @@ export function lastUsedLine(a: Account, now: number = Date.now() / 1000): strin
 }
 
 export function loginText(a: Account, now: number = Date.now() / 1000): string {
-  if (!a.savedLogin) return "No saved login";
-  return `Login saved ${relative(a.savedAt, now)}${a.savedMode === "auto" ? " (auto)" : ""}`;
+  if (!a.savedLogin) return "No desktop login";
+  return `Desktop login saved ${relative(a.savedAt, now)}${a.savedMode === "auto" ? " (auto)" : ""}`;
+}
+
+/** "CLI login saved 5 min. ago" or "No CLI login" (Model.swift cliLoginText). */
+export function cliLoginText(a: Account, now: number = Date.now() / 1000): string {
+  if (!a.cli?.saved) return "No CLI login";
+  return `CLI login saved ${relative(a.cli.savedAt, now)}` + (a.cli.current ? " · in use" : "");
 }
 
 /**
@@ -138,6 +142,13 @@ export function resetTime(t: number, now: number, timeZone?: string): string {
     ? { hour: "numeric", minute: "2-digit" }
     : { weekday: "short", hour: "numeric", minute: "2-digit" };
   return new Intl.DateTimeFormat("en-US", { ...opts, timeZone }).format(date);
+}
+
+/** The words for a bar label: `title` over the bar, `name` in a sentence ("5-hour limit resets…"). */
+export function limitWords(label: string): { title: string; name: string } {
+  if (label === "5h") return { title: "5 hours", name: windowName("5h") };
+  if (label === "Week") return { title: label, name: windowName("week") };
+  return { title: label, name: label };
 }
 
 /** The bar label of a limit kind: "5h", "Week", the model name of a scoped limit, or the kind in words. */
@@ -178,15 +189,15 @@ export function liveUsageReason(error: string): string {
     case "network":
       return "No connection to claude.ai.";
     case "no-login":
-      return "This account has no saved login.";
+      return "This account has no saved desktop login.";
     case "decrypt":
-      return "The saved login could not be read.";
+      return "The saved desktop login could not be read.";
     case "decrypt-app-bound":
       return "Windows protects this login so that only Claude can read it. Live usage is not available for it.";
     case "not-json":
       return "claude.ai sent an unexpected answer.";
     case "http-401":
-      return "The saved login has expired. Switch to this account to sign in again.";
+      return "The saved desktop login has expired. Switch the desktop app to this account to sign in again.";
     case "http-403":
       return "claude.ai refused the request (HTTP 403).";
     default:

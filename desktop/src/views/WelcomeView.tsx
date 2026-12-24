@@ -1,10 +1,12 @@
 import { useState } from "react";
 import { ArrowLeftRight, KeyRound, Pause, Save, Star, UserPlus, Users } from "lucide-react";
 import { useAppStore } from "~/store";
+import { cliSupported } from "~/core/logic";
 import { useUiStore } from "~/store/ui";
 import { accountTitle } from "~/core/format";
 import { Avatar } from "~/components/Avatar";
 import { Toggle } from "~/components/controls";
+import { Button } from "~/components/ui";
 
 function Point({ icon: Icon, text }: { icon: typeof KeyRound; text: string }) {
   return (
@@ -56,7 +58,9 @@ export function WelcomeView({ onDone }: { onDone: () => void }) {
                 <Point icon={Save} text="Daily backups, and a restore that can be undone." />
               </div>
               <p className="text-[12px] text-faint">
-                The Terminal `claude` CLI is not changed. It keeps its own login.
+                {st && cliSupported(st)
+                  ? "The `claude` CLI in your terminals has its own login. To switch it too, add a CLI login later (optional): Settings → Accounts → Add CLI login."
+                  : "The Terminal `claude` CLI is not changed. It keeps its own login."}
               </p>
             </div>
           )}
@@ -75,7 +79,7 @@ export function WelcomeView({ onDone }: { onDone: () => void }) {
                     <div className="min-w-0 flex-1">
                       <p className="truncate text-[13px] font-medium text-ink">{accountTitle(a)}</p>
                       <p className="text-[11px] text-secondary">
-                        {a.sessions} sessions · {a.savedLogin ? "login saved" : "no saved login"}
+                        {a.sessions} sessions · {a.savedLogin ? "desktop login saved" : "no desktop login"}
                       </p>
                     </div>
                     <button
@@ -95,13 +99,11 @@ export function WelcomeView({ onDone }: { onDone: () => void }) {
                   </div>
                 ))}
               </div>
-              <button
-                type="button"
-                onClick={() => ui.openDialog({ kind: "add" })}
-                className="mt-3 flex items-center gap-1.5 rounded-md border border-line bg-surface px-2.5 py-1 text-[12px] text-ink hover:bg-wash"
+              <div className="mt-3"><Button
+                onClick={() => void s.openSignIn("desktop")}
               >
                 <UserPlus size={14} /> Add account…
-              </button>
+              </Button></div>
             </div>
           )}
           {page === 2 && (
@@ -134,25 +136,21 @@ export function WelcomeView({ onDone }: { onDone: () => void }) {
         </div>
         <div className="flex items-center border-t border-line px-4 py-3">
           {page > 0 ? (
-            <button
-              type="button"
+            <Button
               onClick={() => setPage(page - 1)}
-              className="rounded-md border border-line bg-surface px-3.5 py-1.5 text-[13px] text-ink hover:bg-wash"
             >
               Back
-            </button>
+            </Button>
           ) : (
             <span />
           )}
           <span className="flex-1" />
-          <button
-            type="button"
+          <Button
             onClick={() => (page < 2 ? setPage(page + 1) : finish())}
-            className="rounded-md px-3.5 py-1.5 text-[13px] font-medium text-white"
-            style={{ background: "var(--accent)" }}
+            kind="primary"
           >
             {page < 2 ? "Continue" : "Done"}
-          </button>
+          </Button>
         </div>
       </div>
     </div>

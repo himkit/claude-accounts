@@ -19,6 +19,32 @@ export interface Account {
   details: AccountDetails | null;
   /** Newest usage-limit error of this account in the last 8 days; null when none. */
   limit: LimitHit | null;
+  /** The claude CLI login of this account; absent from an older engine. */
+  cli?: CliLogin;
+}
+
+/** The saved login of the claude CLI for one account. The tokens stay with the engine; this is only the state. */
+export interface CliLogin {
+  saved: boolean;
+  savedAt: number;
+  /** The claude CLI in a terminal uses this account now. */
+  current: boolean;
+}
+
+/** A claude session in a terminal or an editor (`claude-switch cli sessions`). */
+export interface CliSession {
+  pid: number;
+  /** Its folder, with ~ for the home folder; empty when unknown (always on Windows). */
+  cwd: string;
+  /** The app it runs in, for example "GNOME Terminal"; empty when unknown. */
+  app: string;
+}
+
+/** The result of `claude-switch cli quit-sessions`. */
+export interface CliQuitResult {
+  ok: boolean;
+  quit: CliSession[];
+  stillRunning: CliSession[];
 }
 
 /** What the Claude Code sign-in data says about an account. Each field may be null. */
@@ -64,6 +90,8 @@ export interface EngineSettings {
   pinned: string[];
   /** Show live usage from claude.ai (docs/usage-live.md). Null from an older engine. */
   liveUsage: boolean | null;
+  /** A switch of the desktop app switches the claude CLI too; absent from an older engine. */
+  cliOnSwitch?: boolean;
 }
 
 export interface LiveLimit {
@@ -173,6 +201,14 @@ export interface Status {
   switchRunning?: boolean;
   /** Folders the engine uses (newer engines); shown in Settings and in the uninstall text. */
   paths?: { app: string; base: string; backups: string };
+  /** The account the claude CLI uses now ("" when signed out); absent from an older engine. */
+  cliCurrent?: string;
+  /** claude runs in a terminal now: a CLI switch must quit it first. */
+  cliRunning?: boolean;
+  /** The engine can switch CLI logins on this computer (false in an engine with them turned off). */
+  cliSupported?: boolean;
+  /** Where saved CLI logins are kept: "keychain" (macOS), "file" (Linux, mode 600), "dpapi" (Windows). */
+  cliStore?: string;
   settings: EngineSettings;
   accounts: Account[];
   paused: PausedSession[];

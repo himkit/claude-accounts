@@ -3,10 +3,10 @@
 // which dialog is open, and whether the guide is showing.
 //
 // A dialog is one value so only one opens at a time. Engine confirmations that
-// already live in the store (pendingSwitch, syncPreview) need no entry here.
+// already live in the store (flow, signIn, syncPreview) need no entry here.
 //
-// Demo hook: `?view=settings&tab=accounts` and `?dialog=add|signin|forget|
-// remove|rename|restore|install|uninstall` set the initial state for screenshots.
+// Demo hook: `?view=settings&tab=accounts` and `?dialog=forget|remove|
+// rename|restore|install|uninstall|cliForget` set the initial state for screenshots.
 
 import { create } from "zustand";
 import type { SettingsTab } from "~/core/types";
@@ -15,8 +15,7 @@ export type View = "main" | "settings";
 
 export type DialogState =
   | { kind: "none" }
-  | { kind: "add" }
-  | { kind: "signin"; id: string }
+  | { kind: "cliForget"; id: string }
   | { kind: "forget"; id: string }
   | { kind: "remove"; id: string }
   | { kind: "rename"; id: string }
@@ -24,10 +23,9 @@ export type DialogState =
   | { kind: "installUpdate" }
   | { kind: "uninstall" };
 
-// Account IDs of the dev-mock demo data (store/mock.ts DEMO_IDS).
+// Account IDs of the dev-mock demo data (store/mock.ts).
 const DEMO_A = "aaaa1111-0000-4000-8000-000000000001";
 const DEMO_J = "cccc3333-0000-4000-8000-000000000003";
-const DEMO_T = "dddd4444-0000-4000-8000-000000000004";
 
 const TABS: SettingsTab[] = ["general", "accounts", "sync", "backups", "advanced", "about"];
 
@@ -41,8 +39,7 @@ function initialUi(): { view: View; settingsTab: SettingsTab; dialog: DialogStat
     const settingsTab: SettingsTab = tab && (TABS as string[]).includes(tab) ? (tab as SettingsTab) : "general";
     let dialog: DialogState = { kind: "none" };
     switch (q.get("dialog")) {
-      case "add": dialog = { kind: "add" }; break;
-      case "signin": dialog = { kind: "signin", id: DEMO_T }; break;
+      case "cliForget": dialog = { kind: "cliForget", id: DEMO_A }; break;
       case "forget": dialog = { kind: "forget", id: DEMO_J }; break;
       case "remove": dialog = { kind: "remove", id: DEMO_J }; break;
       case "rename": dialog = { kind: "rename", id: DEMO_A }; break;

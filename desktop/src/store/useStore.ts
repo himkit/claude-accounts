@@ -21,16 +21,12 @@ import type {
   UpdateInfo,
 } from "~/core/types";
 import {
-  addAccountBanner,
   backupTitle as backupTitleText,
   canRemove as canRemoveRule,
   noOwnedBanner,
-  noSignInBanner,
   nothingToSyncBanner,
   recoverMessage,
   removeRefusal,
-  signInResult,
-  signInToSaveBanner,
   syncPrompt as syncPromptRule,
 } from "~/core/copy";
 import { accountTitle } from "~/core/format";
@@ -38,7 +34,6 @@ import { createEngine, type Engine } from "~/core/engine";
 import {
   account as accountRule,
   currentAccount,
-  emphasizedSwitchId as emphasizedSwitchIdRule,
   hiddenCount as hiddenCountRule,
   isPinned as isPinnedRule,
   liveState as liveStateRule,
@@ -49,17 +44,25 @@ import {
   orderAfterMove,
   ownedAccounts,
   panelOrder,
-  pausedSubtitle as pausedSubtitleRule,
   resetLine as resetLineRule,
+  suggestion as suggestionRule,
   wrongAccountHint as wrongAccountHintRule,
   reportArguments,
 } from "~/core/logic";
-import { engineJson, parseBackups, parseRecover, parseStatus, parseSyncResult, parseUpdateInfo } from "~/core/parse";
+import {
+  engineJson,
+  parseBackups,
+  parseRecover,
+  parseStatus,
+  parseSyncResult,
+  parseUpdateInfo,
+} from "~/core/parse";
 import { createPrefs, type Prefs } from "~/core/prefs";
 import { createNotifier, type AppNotifier } from "~/core/notifier";
 import { createShortcuts, type Shortcuts, type ShortcutHandlers } from "~/core/shortcuts";
 import { isRelease, releaseURL, repoURL, shouldAskForStar, whatsNew } from "~/core/promotion";
 import type { AppStore, Platform, UseAppStore } from "./contract";
+import { createFlows } from "./flows";
 
 const TICK_MS = 5 * 60 * 1000;
 
@@ -134,7 +137,7 @@ export function createAppStore(deps: AppStoreDeps): StateCreator<AppStore, [], [
 
     type Derived = Pick<
       AppStore,
-      "accounts" | "visibleAccounts" | "hiddenCount" | "current" | "wrongAccountHint" | "emphasizedSwitchId"
+      "accounts" | "visibleAccounts" | "hiddenCount" | "current" | "wrongAccountHint" | "suggestion"
     >;
     const derivedFor = (status: Status | null, showHidden: boolean, liveCache: Record<string, CachedUsage>): Derived => ({
       accounts: status ? panelOrder(status, true) : [],
@@ -142,9 +145,7 @@ export function createAppStore(deps: AppStoreDeps): StateCreator<AppStore, [], [
       hiddenCount: status ? hiddenCountRule(status) : 0,
       current: status ? currentAccount(status) : null,
       wrongAccountHint: status ? wrongAccountHintRule(status) : null,
-      emphasizedSwitchId: status
-        ? emphasizedSwitchIdRule(status, showHidden, liveCache, nowSec(), deps.timeZone)
-        : null,
+      suggestion: status ? suggestionRule(status, showHidden, liveCache, nowSec()) : null,
     });
 
     const update = (patch: Partial<AppStore> | ((s: AppStore) => Partial<AppStore>)): void => {
@@ -218,27 +219,6 @@ export function createAppStore(deps: AppStoreDeps): StateCreator<AppStore, [], [
       return `${home ?? "~"}/Library/Application Support/Claude Account Switcher/switch.log`;
     }
 
-    async function waitForSignIn(a: Account): Promise<void> {
-      const end = nowSec() + 15 * 60;
-      while (nowSec() < end) {
-        await sleep(3000);
-        const r = await get().run(["save-login", a.id]);
-        if (!r.ok) {
-          update({ banner: { kind: "error", text: r.output } });
-          return;
-        }
-        const b = signInResult(engineJson(r.output), a);
-        if (b) {
-          update({ banner: b });
-          await get().refresh();
-          if (b.kind === "success") notifier.say("Login saved", b.text);
-          else if (b.kind === "warning") notifier.say("Other account", b.text);
-          return;
-        }
-      }
-      update({ banner: noSignInBanner(a) });
-    }
-
     /** Finish or roll back a switch that stopped in the middle (for example, the computer lost power). */
     async function recoverNow(): Promise<void> {
       if (recovering) return;
@@ -289,7 +269,10 @@ export function createAppStore(deps: AppStoreDeps): StateCreator<AppStore, [], [
       update: null,
       liveCache: initialLiveCache,
       liveUsageProblem: null,
-      pendingSwitch: null,
+      choice: {},
+      sessions: [],
+      flow: null,
+      signIn: null,
       syncPreview: null,
       launchAtLogin: false,
       keepRunning: initialKeepRunning,
@@ -324,11 +307,6 @@ export function createAppStore(deps: AppStoreDeps): StateCreator<AppStore, [], [
       resetLine: (id) => {
         const s = get().status;
         return s ? resetLineRule(s, id, nowSec(), deps.timeZone) : null;
-      },
-      pausedSubtitle: (p) => {
-        const s = get().status;
-        if (!s) return `Limit reached · ${p.account.slice(0, 8)}`;
-        return pausedSubtitleRule(s, p, nowSec(), deps.timeZone);
       },
       canRemove: (a) => canRemoveRule(a),
       backupTitle: (b) => backupTitleText(b),
@@ -506,44 +484,11 @@ export function createAppStore(deps: AppStoreDeps): StateCreator<AppStore, [], [
         void openUrlSafe(repoURL);
       },
 
-      requestSwitch(a: Account): void {
-        update({ pendingSwitch: a });
-      },
-
-      cancelSwitch(): void {
-        update({ pendingSwitch: null });
-      },
-
-      async confirmSwitch(): Promise<void> {
-        const a = get().pendingSwitch;
-        if (!a) return;
-        update({ pendingSwitch: null });
-        const r = await get().perform(
-          `Switching to ${accountTitle(a)}… If Claude asks to confirm the quit, click Quit.`,
-          ["switch", a.id],
-        );
-        if (!r) return;
-        const shared = typeof r.shared === "number" ? r.shared : 0;
-        const warning = typeof r.warning === "string" ? r.warning : null;
-        update({ busy: "Checking the login…" });
-        const v = await get().run(["verify", a.id]);
-        update({ busy: null });
-        await get().refresh();
-        const obj = engineJson(v.output);
-        if (obj.ok === true) {
-          recordSuccessfulSwitch();
-          const text = `Signed in as ${accountTitle(a)}.` + (shared > 0 ? ` ${shared} sessions shared.` : "");
-          update({ banner: warning != null ? { kind: "warning", text: text + " " + warning } : { kind: "success", text } });
-          notifier.say("Switched account", text);
-        } else {
-          const text = typeof obj.message === "string" ? obj.message : v.output;
-          update({ banner: { kind: "error", text } });
-          notifier.say("Login expired", `${accountTitle(a)}: sign in again in Claude. The app saves the new login.`);
-        }
-      },
+      ...createFlows({ get, update, notifier, nowSec, sleep, recordSuccessfulSwitch }),
 
       async switchToNext(): Promise<void> {
-        if (get().busy != null || nextRunning) return;
+        // An open sign-in comes first: it can hold the only way back to the account from before.
+        if (get().busy != null || nextRunning || get().signIn !== null) return;
         nextRunning = true;
         try {
           await get().refresh();
@@ -551,30 +496,18 @@ export function createAppStore(deps: AppStoreDeps): StateCreator<AppStore, [], [
           const s = get().status;
           const next = s ? nextAccount(s, get().showHidden) : null;
           if (!next) {
-            notifier.say("No other account", "Save the login of another account first. Then the shortcut can switch to it.");
+            notifier.say("No other account", "Save the desktop login of another account first. Then the shortcut can switch the desktop app to it.");
             return;
           }
           try {
             await showWindow();
           } catch {
-            // The dialog can still render when the window is already visible.
+            // The choice can still show when the window is already visible.
           }
-          get().requestSwitch(next);
+          await get().choose("desktop", next.id);
         } finally {
           nextRunning = false;
         }
-      },
-
-      async addAccount(): Promise<void> {
-        const r = await get().perform("Saving your login…", ["add"]);
-        if (r != null) update({ banner: addAccountBanner });
-      },
-
-      async signInToSave(a: Account): Promise<void> {
-        const r = await get().perform("Saving your login…", ["add"]);
-        if (r == null) return;
-        update({ banner: signInToSaveBanner(a) });
-        await waitForSignIn(a);
       },
 
       async syncNow(): Promise<void> {
@@ -655,6 +588,10 @@ export function createAppStore(deps: AppStoreDeps): StateCreator<AppStore, [], [
 
       async forget(a: Account): Promise<void> {
         await get().perform("Saving…", ["forget", a.id]);
+      },
+
+      async cliForget(a: Account): Promise<void> {
+        await get().perform("Saving…", ["cli", "forget", a.id]);
       },
 
       async remove(a: Account): Promise<void> {
@@ -808,6 +745,16 @@ export function createAppStore(deps: AppStoreDeps): StateCreator<AppStore, [], [
           update({ banner: { kind: "success", text: `The account ID of ${accountTitle(a)} is copied.` } });
         } catch (e) {
           update({ banner: { kind: "error", text: `Cannot copy the account ID: ${message(e)}` } });
+        }
+      },
+
+      async copyText(text: string): Promise<boolean> {
+        try {
+          if (deps.copyText) await deps.copyText(text);
+          return true;
+        } catch (e) {
+          update({ banner: { kind: "error", text: `Cannot copy: ${message(e)}` } });
+          return false;
         }
       },
     };

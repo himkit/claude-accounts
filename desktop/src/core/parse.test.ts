@@ -251,3 +251,26 @@ describe("engineJson", () => {
     expect(engineJson("")).toEqual({});
   });
 });
+
+describe("claude CLI fields", () => {
+  it("status reads the CLI fields; an older engine leaves them out", async () => {
+    const { parseStatus } = await import("./parse");
+    const base = {
+      current: "a", signedIn: true, claudeRunning: false, claudeVersion: "", versionTested: true, layoutProblems: [],
+      pendingRecovery: false, settings: { cliOnSwitch: true }, paused: [],
+      accounts: [{ id: "a", name: "", sessions: 0, lastUsed: 0, savedLogin: true, savedAt: 0, savedMode: "", current: true,
+        hidden: false, owned: false, cli: { saved: true, savedAt: 5, current: true } }],
+    };
+    const st = parseStatus({ ...base, cliCurrent: "a", cliRunning: true, cliSupported: true, cliStore: "file" });
+    expect([st.cliCurrent, st.cliRunning, st.cliSupported, st.cliStore, st.settings.cliOnSwitch]).toEqual(["a", true, true, "file", true]);
+    expect(st.accounts[0].cli).toEqual({ saved: true, savedAt: 5, current: true });
+    const old = parseStatus({ ...base, settings: {}, accounts: [{ ...base.accounts[0], cli: undefined }] });
+    expect([old.cliCurrent, old.cliSupported, old.settings.cliOnSwitch, old.accounts[0].cli]).toEqual([undefined, undefined, undefined, undefined]);
+  });
+  it("cli sessions and quit-sessions", async () => {
+    const { parseCliQuit, parseCliSessions } = await import("./parse");
+    expect(parseCliSessions('{"sessions": [{"pid": 3, "cwd": "~/a", "app": "kitty"}, 5]}')).toEqual([{ pid: 3, cwd: "~/a", app: "kitty" }]);
+    expect(parseCliQuit({ ok: false, quit: [], stillRunning: [{ pid: 1 }] })).toEqual({ ok: false, quit: [], stillRunning: [{ pid: 1, cwd: "", app: "" }] });
+    expect(() => parseCliQuit("{}")).toThrow();
+  });
+});

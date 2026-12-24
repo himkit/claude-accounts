@@ -3,6 +3,7 @@ import { Check, Download, Star } from "lucide-react";
 import { useAppStore } from "~/store";
 import { useUiStore } from "~/store/ui";
 import { openExternal } from "~/views/external";
+import { Button } from "~/components/ui";
 
 const REPO = "https://github.com/himkit/claude-accounts";
 const RELEASES = "https://github.com/himkit/claude-accounts/releases";
@@ -21,24 +22,20 @@ export function AboutTab() {
         Claude Accounts {s.appVersion} · {s.platform}
       </p>
       <div className="mt-3 flex flex-wrap items-center gap-1.5">
-        <button
-          type="button"
+        <Button
           disabled={busy}
           onClick={() => void s.checkForUpdate()}
-          className="rounded-md border border-line bg-surface px-2.5 py-1 text-[12px] text-ink hover:bg-wash disabled:opacity-45"
         >
           Check for updates
-        </button>
+        </Button>
         {u?.available && u.latest && (
-          <button
-            type="button"
+          <Button
             disabled={busy}
             onClick={() => ui.openDialog({ kind: "installUpdate" })}
-            className="flex items-center gap-1.5 rounded-md px-2.5 py-1 text-[12px] font-medium text-white disabled:opacity-60"
-            style={{ background: "var(--accent)" }}
+            kind="primary"
           >
             <Download size={14} /> Install {u.latest}
-          </button>
+          </Button>
         )}
       </div>
       {u && !u.available && (
@@ -47,26 +44,22 @@ export function AboutTab() {
         </p>
       )}
       <div className="mt-3 flex flex-wrap items-center gap-1.5">
-        <button
-          type="button"
+        <Button
           onClick={() =>
             void s.copyDebugReport().then((m) => {
               setReportMsg(m);
               setTimeout(() => setReportMsg(null), 4000);
             })
           }
-          className="rounded-md border border-line bg-surface px-2.5 py-1 text-[12px] text-ink hover:bg-wash"
         >
           Copy debug report
-        </button>
-        <button
-          type="button"
+        </Button>
+        <Button
           onClick={() => ui.openDialog({ kind: "uninstall" })}
-          className="rounded-md border border-line bg-surface px-2.5 py-1 text-[12px] hover:bg-wash"
           style={{ color: "var(--err)" }}
         >
           Uninstall…
-        </button>
+        </Button>
       </div>
       {reportMsg && (
         <p className="mt-1.5 flex items-center gap-1 text-[12px] text-secondary" role="status">
@@ -96,10 +89,10 @@ export function AboutTab() {
           Show the guide
         </button>
       </div>
-      <p className="mt-4 text-[12px] text-faint">
+      <p className="mt-4 text-[12px] text-secondary">
         Free and open source. Unofficial. Not made by or affiliated with Anthropic.
       </p>
-      <p className="mt-1 text-[12px] text-faint">
+      <p className="mt-1 text-[12px] text-secondary">
         <button
           type="button"
           onClick={() => openExternal(REPO)}

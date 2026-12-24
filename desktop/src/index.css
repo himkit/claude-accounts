@@ -1,5 +1,6 @@
 @import "tailwindcss";
 @import "./styles/tokens.css";
+@import "./styles/ds.css";
 
 /* Base: a real window app, not a popup. System font, 8-pt spacing rhythm,
  * quiet borders, one accent. No gradients, no glass, no emoji. */
@@ -43,9 +44,12 @@ body {
 }
 
 /* Buttons inherit the app font; disabled buttons never capture clicks. */
-button {
-  font: inherit;
-  color: inherit;
+/* In the base layer: outside a layer these rules win over every text-* class (black text on blue). */
+@layer base {
+  button {
+    font: inherit;
+    color: inherit;
+  }
 }
 button:disabled {
   cursor: default;

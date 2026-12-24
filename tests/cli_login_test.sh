@@ -23,6 +23,8 @@ live_login() {
   py "import json,os;p='$FAKE_KEYCHAIN';d=json.load(open(p)) if os.path.exists(p) else {};d['$LIVE\x1ftester']=json.dumps({'claudeAiOauth':{'refreshToken':'$2','accessToken':'at-$2'},'mcpOAuth':{'srv':'keep-me'}});json.dump(d,open(p,'w'))"
   py "import json,os;p='$HOME/.claude.json';c=json.load(open(p)) if os.path.exists(p) else {'numStartups':7};c['oauthAccount']={'accountUuid':'$1','emailAddress':'$1@example.com'};json.dump(c,open(p,'w'))"
 }
+# claude renews its token in place: the same account, a new refresh token
+rotate() { py "import json;p='$FAKE_KEYCHAIN';d=json.load(open(p));k='$LIVE\x1ftester';v=json.loads(d[k]);v['claudeAiOauth']={'refreshToken':'$1','accessToken':'at-$1'};d[k]=json.dumps(v);json.dump(d,open(p,'w'))"; }
 live_rt() { kc "$LIVE" tester | py "import json,sys;t=sys.stdin.read().strip();print(json.loads(t).get('claudeAiOauth',{}).get('refreshToken','') if t else '')"; }
 saved_rt() { kc "$SAVED" "$1" | py "import json,sys;t=sys.stdin.read().strip();print(json.loads(t)['claudeAiOauth']['refreshToken'] if t else '')"; }
 file_acct() { py "import json;print((json.load(open('$HOME/.claude.json')).get('oauthAccount') or {}).get('accountUuid',''))"; }
@@ -105,6 +107,35 @@ CLAUDE_SWITCH_CRASH_AFTER=cli-started "$ENGINE" cli switch BBBBBBBB >/dev/null 2
 E recover >/dev/null
 check "crash before any change: recover changes nothing" '[ "$(file_acct)" = AAAAAAAA-1 ] && [ "$(live_rt)" = rt-a3 ]'
 
+echo "claude renews its token between the crash and recover"
+CLAUDE_SWITCH_CRASH_AFTER=cli-saved "$ENGINE" cli switch BBBBBBBB >/dev/null 2>&1
+rotate rt-a4
+out="$(E recover)"
+check "stopped before the token write: the renewed token of A stays, the CLI is unchanged" '[ "$(live_rt)" = rt-a4 ] && [ "$(file_acct)" = AAAAAAAA-1 ] && echo "$out" | grep -q "nothing to undo"'
+E cli save >/dev/null
+check "...and it is saved as A" '[ "$(saved_rt AAAAAAAA-1)" = rt-a4 ] && [ "$(saved_rt BBBBBBBB-2)" = rt-b2 ]'
+CLAUDE_SWITCH_CRASH_AFTER=cli-keychain "$ENGINE" cli switch BBBBBBBB >/dev/null 2>&1
+rotate rt-b3
+out="$(E recover)"
+unclear='[ "$(file_acct)" = "" ] && [ "$(saved_rt AAAAAAAA-1)" = rt-a4 ] && [ "$(saved_rt BBBBBBBB-2)" = rt-b2 ] && echo "$out" | grep -q "cannot tell whose"'
+check "stopped after the token write, then the token changed: kept, and saved for nobody" '[ "$(live_rt)" = rt-b3 ] && '"$unclear"
+E tick >/dev/null
+check "...also not by the next tick" "$unclear"
+live_login AAAAAAAA-1 rt-a4
+CLAUDE_SWITCH_CRASH_AFTER=cli-writing "$ENGINE" cli switch BBBBBBBB >/dev/null 2>&1
+E recover | grep -q "rolled back"; rc=$?
+check "stopped just before the token write: back to A" '[ $rc = 0 ] && [ "$(live_rt)" = rt-a4 ] && [ "$(file_acct)" = AAAAAAAA-1 ]'
+CLAUDE_SWITCH_CRASH_AFTER=cli-keychain "$ENGINE" cli switch BBBBBBBB >/dev/null 2>&1
+live_login AAAAAAAA-1 rt-a5
+out="$(E recover)"
+check "a new sign-in to A after the crash is never saved as B" '[ "$(live_rt)" = rt-a5 ] && '"$unclear"
+live_login BBBBBBBB-2 rt-b2; E cli save >/dev/null
+CLAUDE_SWITCH_CRASH_AFTER=cli-keychain "$ENGINE" cli switch AAAAAAAA >/dev/null 2>&1
+live_login DDDDDDDD-4 rt-d0
+E recover >/dev/null
+check "the user signed in to another account meanwhile: that login stays" '[ "$(live_rt)" = rt-d0 ] && [ "$(file_acct)" = DDDDDDDD-4 ]'
+live_login AAAAAAAA-1 rt-a3; E cli save >/dev/null; live_login BBBBBBBB-2 rt-b2; E cli save >/dev/null; live_login AAAAAAAA-1 rt-a3
+
 echo "~/.claude.json that cannot be read"
 cp "$HOME/.claude.json" "$T/good.json"; cp "$FAKE_KEYCHAIN" "$T/good-kc.json"
 # unchanged <bad file>: the file and the Keychain are byte for byte as before, and no journal is left
@@ -168,6 +199,12 @@ echo '[{"pid":0,"cwd":"~/a","app":"Terminal"},{"pid":0,"cwd":"~/b","app":"VS Cod
 out="$(E cli quit-sessions)"
 check "a session that does not quit is reported" 'echo "$out" | py "import json,sys;d=json.load(sys.stdin);assert not d[\"ok\"] and len(d[\"quit\"])==1 and d[\"stillRunning\"][0][\"cwd\"]==\"~/b\""'
 check "...and the CLI still refuses to switch" '! E cli switch BBBBBBBB >/dev/null && grep -q "claude runs" "$T/err"'
+echo '[{"pid":11,"cwd":"~/a","app":"Terminal"},{"pid":12,"cwd":"~/new","app":"iTerm2"}]' > "$HOME/.cli-running"
+out="$(E cli quit-sessions 11)"
+check "quit-sessions <pid> quits only that one" 'echo "$out" | py "import json,sys;d=json.load(sys.stdin);assert d[\"ok\"] and [x[\"pid\"] for x in d[\"quit\"]]==[11]"'
+check "...a session opened later keeps running" 'E cli sessions | grep -q "~/new" && ! E cli sessions | grep -q "~/a"'
+check "...so the CLI still refuses to switch" '! E cli switch BBBBBBBB >/dev/null && grep -q "claude runs" "$T/err"'
+check "a wrong process ID is refused" '! E cli quit-sessions all >/dev/null && grep -q "Usage:" "$T/err"'
 check "quit-sessions is logged" 'grep -q "cli quit-sessions: 1 quit, 1 still running" "$CLAUDE_SWITCH_HOME/switch.log"'
 rm -f "$HOME/.cli-running"
 

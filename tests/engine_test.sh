@@ -19,6 +19,14 @@ login_as() { # <account> <cookie value>
   echo "{\"locale\":\"en\",\"lastKnownAccountUuid\":\"$1\",\"oauth:tokenCacheV2\":\"tok-$1\"}" > "$A/config.json"
 }
 E() { "$ENGINE" "$@" 2>"$T/err"; }
+# Another process holds the lock of the engine, from hold_lock until release_lock. No fixed times: a busy Mac is slow.
+hold_lock() {
+  rm -f "$T/held"
+  /usr/bin/python3 -c "import fcntl,os,time;f=open('$CLAUDE_SWITCH_HOME/lock','w');fcntl.flock(f,fcntl.LOCK_EX);open('$T/held','w').close()
+while os.path.exists('$T/held'): time.sleep(0.05)" & holder=$!
+  while [ ! -e "$T/held" ]; do sleep 0.05; done
+}
+release_lock() { rm -f "$T/held"; wait "$holder"; }
 
 echo '{"sessionId":"local_a1"}' > "$A/claude-code-sessions/AAAAAAAA-1/org1/local_a1.json"
 echo '{"sessionId":"local_b1"}' > "$A/claude-code-sessions/BBBBBBBB-2/org2/local_b1.json"
@@ -269,14 +277,13 @@ check "the next switch works" 'E switch BBBBBBBB | grep -q "\"ok\": true"'
 
 echo "journal during a running switch is not a repair (found in the live test)"
 echo '{"op":"switch","step":"started","target":"BBBBBBBB-2"}' > "$CLAUDE_SWITCH_HOME/journal.json"
-/usr/bin/python3 -c "import fcntl,time;f=open('$CLAUDE_SWITCH_HOME/lock','w');fcntl.flock(f,fcntl.LOCK_EX);time.sleep(3)" & holder=$!
-sleep 0.5
+hold_lock
 st="$(E status)"
 check "status: switch running" 'echo "$st" | grep -q "\"switchRunning\": true"'
 check "status: no pending recovery while it runs" 'echo "$st" | grep -q "\"pendingRecovery\": false"'
 check "recover waits instead of failing" 'E recover | grep -q "\"running\": true"'
 check "journal is kept for the running switch" '[ -e "$CLAUDE_SWITCH_HOME/journal.json" ]'
-wait $holder
+release_lock
 check "after the lock is free, it is a pending recovery" 'E status | grep -q "\"pendingRecovery\": true"'
 E recover >/dev/null
 
@@ -293,15 +300,14 @@ o_before="$(others)"
 check "remove the current account is refused" '! E remove "$cur" >/dev/null && grep -q "desktop app uses this account" "$T/err"'
 check "...and its folder stays" '[ -d "$S/$cur" ]'
 check "remove an unknown account fails" '! E remove EEEE >/dev/null && grep -q Unknown "$T/err"'
-/usr/bin/python3 -c "import fcntl,time;f=open('$CLAUDE_SWITCH_HOME/lock','w');fcntl.flock(f,fcntl.LOCK_EX);time.sleep(4)" & holder=$!
-sleep 0.5
+hold_lock
 check "remove during a switch is refused" '! E remove DDDDDDDD >/dev/null && grep -q "Another switch" "$T/err"'
 # The checks run inside the lock: the switch may change the current account or end with a journal.
 check "current-account check waits for the lock" '! E remove "$cur" >/dev/null && grep -q "Another switch" "$T/err"'
 echo '{"op":"switch","step":"started"}' > "$CLAUDE_SWITCH_HOME/journal.json"
 check "pending-recovery check waits for the lock" '! E remove DDDDDDDD >/dev/null && grep -q "Another switch" "$T/err"'
 rm "$CLAUDE_SWITCH_HOME/journal.json"
-wait $holder
+release_lock
 check "...and changes nothing" '[ -f "$S/$D/org4/local_d1.json" ] && [ -d "$CLAUDE_SWITCH_HOME/profiles/$D" ]'
 echo '{"op":"switch","step":"started"}' > "$CLAUDE_SWITCH_HOME/journal.json"
 check "remove with a pending recovery is refused" '! E remove DDDDDDDD >/dev/null && grep -q "recover" "$T/err"'
@@ -358,12 +364,11 @@ check "other account signed in: mismatch" 'echo "$out" | grep -q "\"match\": fal
 check "...and the message names the signed-in account" 'echo "$out" | grep -q "BBBBBBBB-2"'
 check "...and no login saved for the picked account" '[ ! -d "$CLAUDE_SWITCH_HOME/profiles/DDDDDDDD-4" ]'
 login_as DDDDDDDD-4 cookieD
-/usr/bin/python3 -c "import fcntl,time;f=open('$CLAUDE_SWITCH_HOME/lock','w');fcntl.flock(f,fcntl.LOCK_EX);time.sleep(2)" & holder=$!
-sleep 0.5
+hold_lock
 out="$(E save-login DDDDDDDD)"; rc=$?
 check "lock busy (the 5-minute tick): not an error, busy" '[ "$rc" = 0 ] && echo "$out" | grep -q "\"busy\": true" && echo "$out" | grep -q "\"saved\": false"'
 check "...and nothing saved yet" '[ ! -d "$CLAUDE_SWITCH_HOME/profiles/DDDDDDDD-4" ]'
-wait $holder
+release_lock
 echo '{"op":"switch","step":"loaded"}' > "$CLAUDE_SWITCH_HOME/journal.json"
 check "unfinished switch: busy, not an error" 'E save-login DDDDDDDD | grep -q "\"busy\": true"'
 rm "$CLAUDE_SWITCH_HOME/journal.json"

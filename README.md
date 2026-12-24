@@ -121,7 +121,10 @@ engine as the macOS app, so saved logins, the journal and the backups work the s
 engine's paths, lock, process handling and cookie decryption per platform are in
 [docs/engine-platforms.md](docs/engine-platforms.md). The app keeps running in the tray when
 you close the window, so the 5-minute login save and the backups continue; **Quit** is in the
-tray menu.
+tray menu. It switches the `claude` CLI too, as on macOS ([The claude CLI](#the-claude-cli)):
+the table has a column for the desktop app and one for the CLI. Choose an account in one or both,
+check the bar below the table, and switch both at once. **Switch the CLI with the desktop app** is
+in Settings → General.
 
 It is in development. Until it is on the releases page, the [Desktop workflow](.github/workflows/desktop.yml)
 builds it on every push: `.deb` and `.AppImage` on Linux, `.exe` (NSIS) and `.msi` on Windows,
@@ -136,7 +139,7 @@ before the first start.
 - **What it saves.** For each account, the app copies the login files of the Claude desktop app: `Cookies`, `Local Storage`, `Session Storage`, `IndexedDB`, `WebStorage`, and five keys from Claude's `config.json`: `oauth:tokenCacheV2`, `lastKnownAccountUuid`, `oauth:tokenCache`, `oauth:staleSessionLatch`, `lastActiveOrgUuid`. The last three are newer: `oauth:tokenCache` holds the Claude Code token, `oauth:staleSessionLatch` records that the server wants a new sign-in, and `lastActiveOrgUuid` is the organization the account used last. Left in place, they would keep the login of the account from before the switch.
 - **Where.** In `~/Library/Application Support/Claude Account Switcher/profiles/<account>`, one folder per account. Only your macOS user can read these folders.
 - **No decryption, except live usage.** The app copies the files of the desktop app as they are, and does not decrypt them, except for live usage (opt-in), which decrypts a copy of the cookies. See [Live usage](#live-usage).
-- **The `claude` CLI logins are in the Keychain.** One item for each account, under the name "Claude Accounts CLI". They are never written to a file. See [The claude CLI](#the-claude-cli).
+- **The `claude` CLI logins are in the Keychain** on macOS: one item for each account, under the name "Claude Accounts CLI", never written to a file. On Linux each one is a file in `~/.local/share/claude-account-switcher/cli-logins/` (folder mode 700, file mode 600), the same protection Claude Code gives its own `~/.claude/.credentials.json`. On Windows each one is a file in `%APPDATA%\Claude Account Switcher\cli-logins\`, encrypted with DPAPI for your Windows user. See [The claude CLI](#the-claude-cli).
 - **No password.** You sign in to Claude in the Claude app. The app never sees your password.
 - **No network, except updates and, if you turn it on, live usage.** The app connects only to the public GitHub API, at launch and at most once a day, to check for a new release. It sends no account data.
 - **Delete a login.** `claude-switch forget <account>` deletes the saved login of one account. Settings → Accounts → Remove removes the whole account.
@@ -168,10 +171,10 @@ The install links one command, `claude-switch`. `<account>` is a full account ID
 | `restore <name>` | Restore a backup (the current state is backed up first) |
 | `forget <account>` | Delete the saved login of an account |
 | `cli switch <account> [--force]` | Make the `claude` CLI use the saved CLI login of the account |
-| `cli add [--force]` | Save the CLI login in use, then sign the CLI out on this Mac only |
+| `cli add [--force]` | Save the CLI login in use, then sign the CLI out on this computer only |
 | `cli save` | Save the CLI login in use now (the app also does it every 5 minutes) |
 | `cli sessions` | List the `claude` sessions in terminals and editors: process, folder, app |
-| `cli quit-sessions` | Ask each of them to quit (SIGTERM) and wait up to 5 seconds; lists any that did not quit |
+| `cli quit-sessions [<pid>...]` | Ask them to quit (SIGTERM), all or only the ones with these process IDs, and wait up to 5 seconds; lists any that did not quit. Not on Windows |
 | `cli forget <account>` | Delete the saved CLI login of an account |
 | `recover` | Finish or roll back a switch that stopped in the middle |
 | `report` | Debug report with no emails and no account IDs |
@@ -220,15 +223,15 @@ A new sign-in always needs a person.
 
 ## The claude CLI
 
-The `claude` command in a terminal has its own login, apart from the Claude desktop app: its tokens are in the Keychain item "Claude Code-credentials", and its account is the `oauthAccount` key of `~/.claude.json`. So each account needs one sign-in in the desktop app and one in the CLI. After that, a switch needs no sign-in.
+The `claude` command in a terminal has its own login, apart from the Claude desktop app: its tokens are in the Keychain item "Claude Code-credentials" on macOS and in the file `~/.claude/.credentials.json` (mode 600) on Linux and Windows, and its account is the `oauthAccount` key of `~/.claude.json`. So each account needs one sign-in in the desktop app and one in the CLI. After that, a switch needs no sign-in.
 
 **Add a CLI login:**
 
-1. In the panel, click **Add login** and choose **CLI login** (or **Add CLI login…** in the menu next to **Switch**, or `claude-switch cli add`). The app saves the CLI login you use now, then signs the CLI out on this Mac only.
+1. In the panel, click **Add login** and choose **CLI login** (or **Add CLI login…** in the menu next to **Switch**, or `claude-switch cli add`). The app saves the CLI login you use now, then signs the CLI out on this computer only. In the Linux and Windows app: click **Sign in** in the CLI column of the account, or **Add account** and choose **CLI**. A sheet leads you through the steps.
 2. Run `claude` in a terminal and sign in with the other account (`/login`).
 3. The app saves that login within 5 minutes (`claude-switch cli save` saves it at once).
 
-**Switch:** **Switch CLI only** in the menu next to **Switch**, or `claude-switch cli switch <account>`. New `claude` sessions use that account.
+**Switch:** **Switch CLI only** in the menu next to **Switch**, or `claude-switch cli switch <account>`. In the Linux and Windows app: choose the account in the CLI column, then click **Switch** in the bar below the table. You can choose another account in the Desktop app column at the same time. New `claude` sessions use that account.
 
 > **Read this first.** The server renews a CLI login every few hours. Each time, the old token stops working. If a copy with an old token is ever put back, the server locks that whole login, and you must sign in again. The app is built around this:
 >
@@ -236,7 +239,7 @@ The `claude` command in a terminal has its own login, apart from the Claude desk
 > - **Do not type `/login` with another account without the app.** The app saves the CLI login every 5 minutes. If claude renewed its token less than 5 minutes ago, `/login` overwrites the only working copy of the old account, and that account must sign in again later. Use **Add CLI login**, or run `claude-switch cli save` first.
 > - **Quit every `claude` session before a CLI switch.** An open session keeps its old token and can write it back over the new login. When sessions are open, the app lists them (folder and app) and offers **Quit and Switch**: it asks each one to quit (SIGTERM, never a forced kill) and waits up to 5 seconds. Work in progress in them stops; the conversations stay, and `claude --continue` in a folder opens its conversation again (the app shows these commands after the switch). If a session does not quit, the CLI does not switch. `claude-switch cli switch --force` skips that check; restart every open session right after, and expect the old account to need a new sign-in if a session renewed its token in between.
 
-How a CLI switch works: the engine saves the login in use to the account it belongs to, then writes the tokens of the other account into "Claude Code-credentials" (other keys of that item, such as MCP sign-ins, stay), then sets `oauthAccount` in `~/.claude.json` (every other key stays). A journal covers the two writes: if the switch stops between them, `recover` writes both again.
+How a CLI switch works: the engine saves the login in use to the account it belongs to, then writes the tokens of the other account into "Claude Code-credentials" or `~/.claude/.credentials.json` (other keys, such as MCP sign-ins, stay; the file is written whole with mode 600, then renamed into place), then sets `oauthAccount` in `~/.claude.json` (every other key stays). A journal covers the two writes: if the switch stops between them, `recover` finishes it. When the tokens changed in the meantime, it does not guess whose they are: it saves nothing, shows the CLI as signed out, and asks you to run `claude`.
 
 With **Switch the CLI with the desktop app** on, a switch of the desktop app also switches the CLI, after the desktop switch is done. When the CLI cannot switch (no CLI login saved for that account, or `claude` runs), the desktop switch still counts, and the CLI stays where it was.
 
@@ -245,7 +248,8 @@ Sessions: the CLI keeps its sessions in `~/.claude/projects`, for every account 
 Limits:
 
 - Only the default config folder. With `CLAUDE_CONFIG_DIR` set, Claude Code uses other places, and the app does not see that login.
-- The app finds a running `claude` by its process: the native install (`~/.local/share/claude/versions/…`), a `claude` command, or the npm package. The copies of Claude Code inside the desktop app do not count.
+- The app finds a running `claude` by its process: the native install (`~/.local/share/claude/versions/…`), a `claude` command, or the npm package. The copies of Claude Code inside the desktop app do not count. On Linux it reads `/proc`; on Windows it lists the processes with the Toolhelp API and does not know their folders, so the resume commands after a switch are a plain `claude --continue`.
+- On Windows there is no SIGTERM for a program in a console, only a forced end, so the app never ends a `claude` session there. It lists the open sessions and waits until you type `/exit` in each one.
 - The app does not test a saved CLI login with the server (no network). If one stopped working, `claude` asks you to sign in; sign in to the same account, and the app saves the new login.
 - macOS may ask once to allow the app to use the "Claude Code-credentials" item. The app reads and writes it with the `/usr/bin/security` tool, the same way Claude Code does.
 
@@ -286,7 +290,7 @@ The app changes files that the Claude desktop app owns. It is careful with them:
 - **Backups.** Sync, restore and remove always make a backup first. A daily backup goes to `~/Backups/claude-sessions`.
 - **Sync never deletes.** The newest copy of each session wins. A session that you deleted in one account is not added back. Sync never reads or writes accounts that are not "mine".
 - **Layout check.** Before a switch, the engine checks that the Claude data folder has the layout it knows. If not, it stops and changes nothing.
-- **CLI logins.** A CLI switch saves the CLI login in use first, refuses while `claude` runs, and writes its own journal steps (`cli-started → cli-saved → cli-keychain → cli-config`). `recover` finishes it. The 5-minute save skips while a journal exists, so it never saves a half-switched login.
+- **CLI logins.** A CLI switch saves the CLI login in use first, refuses while `claude` runs, and writes its own journal steps (`cli-started → cli-saved → cli-writing → cli-keychain → cli-config`). `recover` finishes it. The 5-minute save skips while a journal exists, so it never saves a half-switched login.
 - **Private files.** Saved logins are in `~/Library/Application Support/Claude Account Switcher/profiles`, readable only by you (mode 700). Every action is written to `switch.log` in the same folder. `limit-scan.json` in the same folder lets the engine read only the new part of each session transcript. It keeps the usage-limit messages, not the text of your sessions.
 
 Tests check this: `tests/crash_test.sh` stops the engine after each step and checks the recovery, `tests/sync_property_test.py` checks the sync rules on 500 random stores, and `tests/cli_login_test.sh` checks the CLI logins with a fake `security` tool.
