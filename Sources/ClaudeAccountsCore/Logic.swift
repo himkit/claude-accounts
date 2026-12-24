@@ -92,6 +92,7 @@ public extension Status {
                 : "A removal of an account stopped before it changed anything. The account is unchanged."
         }
         if json["op"] as? String == "cli-switch" {
+            if json["action"] as? String == "unclear", let message = json["message"] as? String { return message }
             return json["action"] as? String == "finished"
                 ? "A CLI switch stopped in the middle. It is now finished."
                 : "A CLI switch stopped before it changed anything. The CLI is unchanged."

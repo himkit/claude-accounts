@@ -56,7 +56,7 @@ uninstall), plus the existing update test seams. `status` returns
   | Tokens of the CLI in use | Keychain item `Claude Code-credentials` | `~/.claude/.credentials.json` | `%USERPROFILE%\.claude\.credentials.json` |
   | Saved CLI logins | Keychain items `Claude Accounts CLI` | `BASE/cli-logins/<account>.json`, folder 700, file 600 | `BASE\cli-logins\<account>.dpapi`, DPAPI for this user |
   | claude sessions (`cli sessions`) | `ps` + `lsof` | `/proc` (exe, cmdline, cwd, parents) | Toolhelp snapshot + `NtQueryInformationProcess` command line; no folder |
-  | `cli quit-sessions` | SIGTERM | SIGTERM | TerminateProcess (no SIGTERM for console programs) |
+  | `cli quit-sessions [<pid>...]` | SIGTERM | SIGTERM | refused: a console program has no SIGTERM, so the user types `/exit` |
 
   Every secret file is written by `write_private`: a temporary file created with mode 600, fsync,
   then a rename, so no other user can read it at any time and a crash leaves the old or the new

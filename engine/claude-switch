@@ -21,7 +21,9 @@ Commands:
   cli save                    save the CLI login in use now (the app also does it every 5 minutes)
   cli forget <account>        delete the saved CLI login of an account
   cli sessions                list the claude sessions in terminals (process, folder, app)
-  cli quit-sessions           ask every claude session in a terminal to quit (SIGTERM), wait up to 5 s
+  cli quit-sessions [<pid>...]
+                              ask claude sessions in terminals to quit (SIGTERM) and wait up to 5 s: the ones
+                              with these process IDs, or all of them; not on Windows (type /exit in each)
   recover                     finish or roll back a switch that stopped in the middle
   report [--app-setting k=v]  debug report as text, with no emails and no account IDs
   uninstall                   remove the claude-switch link (on macOS also the app and login item); keeps saved logins and backups
@@ -93,6 +95,8 @@ def _linux_desktop_install_path(path):
     if not path:
         return False
     real = os.path.realpath(path).lower()
+    if real.startswith("/opt/claude-code/"):  # the CLI, as the Arch package installs it
+        return False
     if real.startswith("/opt/claude"):  # /opt/claude*, /opt/Claude*
         return True
     if real.startswith("/usr/lib/claude-desktop"):
@@ -1181,7 +1185,9 @@ def require_cli():
 
 def write_private(path, text):
     """Write a secret file: a temporary file with mode 600 from its first byte, fsync, then rename, so no
-    other user can ever read it and a crash leaves the old file or the new one, never half of one."""
+    other user can ever read it and a crash leaves the old file or the new one, never half of one.
+    Where `path` is a symlink (a dotfiles folder), the file it points to is replaced and the link stays."""
+    path = os.path.realpath(path)
     folder = os.path.dirname(path)
     if not os.path.isdir(folder):
         os.makedirs(folder, mode=0o700, exist_ok=True)
@@ -1396,6 +1402,14 @@ CLI_PROGRAM = re.compile(r"(^|/)claude$|/\.local/share/claude/versions/")
 CLI_PACKAGE = re.compile(r"@anthropic-ai/claude-code/")
 
 
+def cli_node_script(args):
+    """True when the command line of node or bun runs Claude Code: its package, or the link <bin>/claude.
+    Options of node before the script are skipped; what follows the script does not count."""
+    rest = re.sub(r'^("[^"]*"|\S+)(\s+-\S+)*\s*', "", args.replace("\\", "/"))
+    script = rest.split(" -", 1)[0]
+    return bool(CLI_PACKAGE.search(script) or re.search(r"^\S*/claude( |$)", script))
+
+
 def cli_sessions():
     """The claude sessions in terminals and editors: [{pid, cwd, app}]. The copies of Claude Code inside
     the desktop app do not count. A claude process started by another one is part of that session.
@@ -1426,7 +1440,7 @@ def cli_sessions():
             return False
         if CLI_PROGRAM.search(prog):
             return True
-        return os.path.basename(prog) in ("node", "bun") and bool(CLI_PACKAGE.search(args.split(" -", 1)[0]))
+        return os.path.basename(prog) in ("node", "bun") and cli_node_script(args)
     def app_of(pid):
         seen = set()
         while pid in rows and pid not in seen and pid > 1:
@@ -1501,11 +1515,10 @@ def cli_sessions_from(procs, app_dir, home, windows=False, own=None):
         else:
             if _linux_desktop_install_path(exe):
                 return False
-            if CLI_PROGRAM.search(exe) or _linux_cli_exe(exe):
+            if CLI_PROGRAM.search(exe) or CLI_PACKAGE.search(exe):  # the npm package can hold a native program
                 return True
         if name in ("node", "bun"):
-            first = (p.get("args") or "").replace("\\", "/").split(" -", 1)[0]
-            return bool(CLI_PACKAGE.search(first))
+            return p.get("name") == "claude" or cli_node_script(p.get("args") or "")  # npm: the process can be named "claude"
         return False
 
     def app_of(pid):
@@ -1633,18 +1646,22 @@ def cli_running():
     return bool(cli_sessions())
 
 
-def cli_quit_sessions(wait=5.0):
-    """Ask every claude session in a terminal to quit (SIGTERM, never SIGKILL) and wait up to `wait` seconds.
-    A session keeps its conversation: `claude --continue` in its folder opens it again. Work in progress in
-    it stops. Windows has no SIGTERM for a program in a console: there os.kill ends the process
-    (TerminateProcess); claude has written the conversation as it went, so --continue still works.
+def cli_quit_sessions(pids=None, wait=5.0):
+    """Ask claude sessions in terminals to quit (SIGTERM, never SIGKILL) and wait up to `wait` seconds: the ones
+    in `pids`, or all of them. The app gives the sessions the user saw, so one opened later is never ended
+    without a question. A session keeps its conversation: `claude --continue` in its folder opens it again.
+    Work in progress in it stops. Not on Windows: a console program has no SIGTERM there, only a forced end.
     Test mode: sessions with "stuck": true do not quit."""
-    sessions = cli_sessions()
+    if IS_WIN:
+        raise Fail("On Windows, quit each claude session in its terminal: type /exit.", "unsupported")
+    running = cli_sessions()
+    sessions = [s for s in running if pids is None or s["pid"] in pids]
     if TEST:
         stuck = [s for s in sessions if s.get("stuck")]
         path = os.path.join(HOME, ".cli-running")
-        if stuck:
-            write_json(path, stuck)
+        left = stuck + [s for s in running if s not in sessions]
+        if left:
+            write_json(path, left)
         elif os.path.exists(path):
             os.remove(path)
         quit_ = [s for s in sessions if not s.get("stuck")]
@@ -1655,7 +1672,7 @@ def cli_quit_sessions(wait=5.0):
         for s in sessions:
             if s["pid"] in mine:
                 continue
-            with contextlib.suppress(OSError):  # gone already (Windows: OSError, not ProcessLookupError)
+            with contextlib.suppress(OSError):  # gone already; one that stays is reported
                 os.kill(s["pid"], 15)
         end = time.time() + wait
         alive = sessions
@@ -1669,9 +1686,7 @@ def cli_quit_sessions(wait=5.0):
 
 def _ancestor_pids():
     """This process and the processes it was started by."""
-    if IS_WIN:
-        parents = {pid: p.get("ppid") for pid, p in _windows_procs().items()}
-    elif IS_LINUX:
+    if IS_LINUX:
         parents = {pid: p.get("ppid") for pid, p in _linux_procs().items()}
     else:
         parents = {}
@@ -1687,22 +1702,6 @@ def _ancestor_pids():
 
 
 def pid_alive(pid):
-    if IS_WIN:  # os.kill(pid, 0) on Windows sends CTRL_C_EVENT: never use it to test a process
-        import ctypes
-        from ctypes import wintypes
-        k = ctypes.WinDLL("kernel32", use_last_error=True)
-        k.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
-        k.OpenProcess.restype = wintypes.HANDLE
-        k.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
-        k.CloseHandle.argtypes = [wintypes.HANDLE]
-        h = k.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
-        if not h:
-            return ctypes.get_last_error() == 5  # access denied: it exists
-        try:
-            code = wintypes.DWORD()
-            return bool(k.GetExitCodeProcess(h, ctypes.byref(code))) and code.value == 259  # STILL_ACTIVE
-        finally:
-            k.CloseHandle(h)
     try:
         os.kill(pid, 0)
         return True
@@ -1733,7 +1732,11 @@ def cli_save_live(mode):
     acc, oauth = cli_current(), cli_live_creds().get("claudeAiOauth")
     if not acc or not isinstance(oauth, dict):
         return ""
-    old = cli_saved(acc)
+    try:
+        old = cli_saved(acc)
+    except Fail as e:  # for example DPAPI after a password reset: the login in use replaces it
+        log(f"the saved CLI login of {acc} cannot be read, saving it again: {e}")
+        old = None
     if not old or old.get("claudeAiOauth") != oauth:
         saved_set(acc, json.dumps({"claudeAiOauth": oauth, "oauthAccount": cli_config()["oauthAccount"]}))
         meta = cli_logins()
@@ -1765,6 +1768,7 @@ def cli_apply(acc):
         raise Fail(f"The saved CLI login of {acc[:8]} is gone.")
     creds = cli_live_creds()
     creds["claudeAiOauth"] = blob["claudeAiOauth"]
+    checkpoint("cli-writing")
     cli_live_write(json.dumps(creds))
     checkpoint("cli-keychain")  # the name stays: journals of older versions use it
     cli_write_config(blob["oauthAccount"])
@@ -1781,6 +1785,33 @@ def cli_refusal(target):
     if cli_running():
         return "claude runs in a terminal. Quit every claude session first, then switch again."
     return None
+
+
+CLI_UNCLEAR = ("A CLI switch stopped in the middle, and the CLI login changed since then. The app cannot tell whose login "
+               "it is, so it saved nothing and shows the CLI as signed out. Run claude: if it asks, sign in with /login.")
+
+
+def cli_recover(j):
+    """Finish or drop a CLI switch that stopped in the middle. The tokens in use can be the only working copy
+    (claude renews them, or the user signed in again), so they are never overwritten, and never saved for an
+    account unless they are known to be its own."""
+    if j.get("step") in ("cli-started", "cli-saved"):
+        return "nothing to undo"  # cli-writing comes before the first write
+    target, source = j["target"], j.get("source") or ""
+    cli_config_to_change()  # stop, and keep the journal, when the file cannot be read
+    if cli_current() != source:
+        return "finished" if cli_current() == target else "rolled back"  # written already, or a new sign-in
+    live, saved = cli_live_creds().get("claudeAiOauth"), cli_saved(target)
+    if not isinstance(live, dict) or (saved and live == saved["claudeAiOauth"]):
+        cli_apply(target)
+        return "finished"
+    old = cli_saved(source) if source else None
+    if old and live == old["claudeAiOauth"]:
+        return "rolled back"  # the tokens were not written yet
+    # Renewed or new tokens, and ~/.claude.json does not tell whose they are: no account, so nothing saves
+    # them under a wrong one. A new sign-in sets the account again.
+    cli_write_config(None)
+    return "unclear"
 
 
 def cli_switch(target, force=False, resolved=False):
@@ -3021,11 +3052,7 @@ def recover():
             if j.get("op") == "remove":
                 action = recover_remove(j)
             elif j.get("op") == "cli-switch":
-                if step == "cli-started":
-                    action = "nothing to undo"  # no file or Keychain item was changed yet
-                else:
-                    cli_apply(j["target"])     # both writes again: the target is complete after
-                    action = "finished"
+                action = cli_recover(j)
             elif step in ("loaded", "synced"):
                 action = "finished"            # the target login is complete
             elif step == "saved" and os.path.isdir(LAST_STATE):
@@ -3046,7 +3073,7 @@ def recover():
                 else "Recovery did not finish. Close Claude and run recover again."}
     log(f"recover: {action} ({j.get('op')} to {j.get('target')}, stopped after {step})")
     return {"ok": True, "recovered": True, "action": action, "step": step,
-            "op": j.get("op"), "target": j.get("target")}
+            "op": j.get("op"), "target": j.get("target"), **({"message": CLI_UNCLEAR} if action == "unclear" else {})}
 
 
 def sync_cmd(dry):
@@ -3395,7 +3422,7 @@ USAGE = {
     "list": "[--json]", "status": "", "switch": "<account> [--force] [--cli|--no-cli]", "add": "[--force]",
     "sync": "[--dry-run]", "backup": "", "backups": "", "restore": "<name>", "forget": "<account>",
     "cli switch": "<account> [--force]", "cli add": "[--force]", "cli save": "", "cli forget": "<account>",
-    "cli sessions": "", "cli quit-sessions": "", "recover": "", "uninstall": "",
+    "cli sessions": "", "cli quit-sessions": "[<pid>...]", "recover": "", "uninstall": "",
     "report": "[--app-setting <key>=<value>]... [--live-usage <account>=<state>]... [--app-version <v>]",
     "verify": "<account>", "save-login": "<account>", "tick": "", "usage-cookies": "", "remove": "<account>",
     "label": "[<account>] <name>", "mine": "<account>", "not-mine": "<account>", "hide": "<account>",
@@ -3490,7 +3517,9 @@ def main(argv):
         elif sub == "sessions":
             out = {"sessions": cli_sessions()}
         elif sub == "quit-sessions":
-            out = cli_quit_sessions()
+            if not all(p.isdigit() for p in rest):
+                raise Fail(usage_line("cli quit-sessions"), "usage")
+            out = cli_quit_sessions([int(p) for p in rest] or None)
     elif cmd == "verify":
         out = verify(args[0] if args else "")
     elif cmd == "add":

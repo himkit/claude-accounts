@@ -1028,13 +1028,29 @@ def test_cli_logins_file_store():
         check("it shows in status", acct("DDDD")["cli"]["saved"] is True)
         check("list has a CLI column", "CLI" in E("list").stdout)
 
+        if os.name != "nt":  # Windows needs a special right to make a symlink
+            real = os.path.join(home, "dotfiles-credentials.json")
+            os.rename(creds, real)
+            os.symlink(real, creds)
+            J("cli", "switch", "AAAAAAAA")
+            check("a symlinked credentials file stays a symlink, and its target is written",
+                  os.path.islink(creds) and "rt-a" in open(real, encoding="utf-8").read())
+            os.remove(creds)
+            os.rename(real, creds)
+            J("cli", "switch", "DDDDDDDD")  # as before this block
+
         # sessions (test mode)
         check("cli sessions: none", J("cli", "sessions")["sessions"] == [])
         with open(os.path.join(home, ".cli-running"), "w") as f:
             json.dump([{"pid": 0, "cwd": "~/a", "app": "GNOME Terminal"}, {"pid": 0, "cwd": "~/b", "app": "Code", "stuck": True}], f)
-        out = J("cli", "quit-sessions")
-        check("a session that does not quit is reported", not out["ok"] and len(out["quit"]) == 1
-              and out["stillRunning"][0]["cwd"] == "~/b", str(out))
+        if os.name == "nt":
+            r = E("cli", "quit-sessions", "--json")
+            check("Windows never ends a claude session", r.returncode == 1 and '"unsupported"' in r.stderr
+                  and len(J("cli", "sessions")["sessions"]) == 2, r.stderr)
+        else:
+            out = J("cli", "quit-sessions")
+            check("a session that does not quit is reported", not out["ok"] and len(out["quit"]) == 1
+                  and out["stillRunning"][0]["cwd"] == "~/b", str(out))
         os.remove(os.path.join(home, ".cli-running"))
 
         # forget and remove
@@ -1078,6 +1094,19 @@ def test_cli_session_matcher():
         }
         if os.name != "nt":  # POSIX /opt paths cannot be expressed as Windows realpaths
             procs[41] = {"ppid": 1, "exe": "/opt/claude-desktop/claude", "args": "", "cwd": "", "name": "claude"}
+            others = {
+                50: {"ppid": 1, "exe": "/opt/claude-code/bin/claude", "args": "claude", "cwd": home, "name": "claude"},
+                51: {"ppid": 1, "exe": "/usr/bin/node", "args": "claude", "cwd": home, "name": "claude"},
+                52: {"ppid": 1, "exe": "/usr/bin/node", "args": "node /usr/bin/claude", "cwd": home, "name": "node"},
+                53: {"ppid": 1, "exe": home + "/src/claude-code/target/debug/server", "args": "server", "cwd": home, "name": "server"},
+                54: {"ppid": 1, "exe": "/usr/bin/node", "args": "node build.js claude", "cwd": home, "name": "node"},
+                56: {"ppid": 1, "exe": "/usr/lib/node_modules/@anthropic-ai/claude-code/bin/claude.exe", "args": "claude", "cwd": home, "name": "claude.exe"},
+                55: {"ppid": 1, "exe": "/usr/bin/node", "args": "node --max-old-space-size=4096 --no-warnings /usr/lib/node_modules/@anthropic-ai/claude-code/cli.js -c",
+                     "cwd": home, "name": "node"},
+            }
+            out = mod.cli_sessions_from(others, app, home, windows=False, own=None)
+            check("Linux: /opt/claude-code and npm installs count, a program in a claude-code folder does not",
+                  [x["pid"] for x in out] == [50, 51, 52, 55, 56], str(out))
         out = mod.cli_sessions_from(procs, app, home, windows=False, own=None)
         check("Linux: two sessions, the child claude and the desktop copies left out",
               [s["pid"] for s in out] == [12, 22], str(out))
@@ -1105,8 +1134,9 @@ def test_cli_session_matcher():
         check("Windows: native and npm claude, never the desktop app or its copies",
               out[:2] == [{"pid": 102, "cwd": "", "app": "Windows Terminal"}, {"pid": 112, "cwd": "", "app": "Visual Studio Code"}], str(out))
         check("Windows: a claude.exe in an unknown folder counts as a session", [x["pid"] for x in out] == [102, 112, 140], str(out))
-        anc = mod._ancestor_pids()
-        check("ancestors: this process and its parent", os.getpid() in anc and os.getppid() in anc, str(anc))
+        if os.name != "nt":  # only quit-sessions uses it, and Windows has no quit-sessions
+            anc = mod._ancestor_pids()
+            check("ancestors: this process and its parent", os.getpid() in anc and os.getppid() in anc, str(anc))
         if sys.platform.startswith("linux"):
             real = mod._linux_procs()
             check("Linux: /proc is read, with this process in it", os.getpid() in real and real[os.getpid()]["exe"])
@@ -1114,8 +1144,6 @@ def test_cli_session_matcher():
         if os.name == "nt":
             real = mod._windows_procs()
             check("Windows: the snapshot has this process with its path", os.getpid() in real and real[os.getpid()]["name"])
-            check("Windows: pid_alive is true for this process and false for a gone one",
-                  mod.pid_alive(os.getpid()) and not mod.pid_alive(4194300))
     finally:
         cleanup(tmp)
 

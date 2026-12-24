@@ -68,6 +68,7 @@ func main() async {
     else { check("error banner for an unknown layout", false) }
     check("recover message: rolled back", Status.recoverMessage(["recovered": true, "action": "rolled back", "step": "saved"])?.contains("previous desktop login is back") == true)
     check("recover message: finished", Status.recoverMessage(["recovered": true, "action": "finished", "step": "loaded"])?.contains("now finished") == true)
+    check("recover message: a CLI login of unknown owner", Status.recoverMessage(["recovered": true, "op": "cli-switch", "action": "unclear", "message": "Run claude."]) == "Run claude.")
     check("recover message: nothing", Status.recoverMessage(["recovered": false]) == nil)
     check("recover message: removal finished", Status.recoverMessage(["recovered": true, "op": "remove", "action": "finished", "step": "moved"]) == "A removal of an account stopped in the middle. It is now finished. Its sessions are in the backups.")
     check("recover message: removal rolled back", Status.recoverMessage(["recovered": true, "op": "remove", "action": "rolled back", "step": "started"]) == "A removal of an account stopped before it changed anything. The account is unchanged.")
