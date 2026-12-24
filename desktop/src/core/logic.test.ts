@@ -69,7 +69,7 @@ import {
 } from "./logic";
 import { parseBackups, parseStatus, parseSyncResult } from "./parse";
 import * as promotion from "./promotion";
-import type { CachedUsage, LiveAccountUsage, LiveLimit, Status } from "./types";
+import type { Account, CachedUsage, LiveAccountUsage, LiveLimit, Status } from "./types";
 
 const A = "aaaa1111-0000-0000-0000-000000000000";
 const B = "bbbb2222-0000-0000-0000-000000000000";
@@ -965,3 +965,22 @@ describe("Promotion (star request, what's new)", () => {
 });
 
 
+
+describe("claude CLI rules", () => {
+  it("resume commands quote odd folders and drop duplicates", async () => {
+    const { resumeCommands, sessionLine } = await import("./logic");
+    expect(resumeCommands([
+      { pid: 1, cwd: "~/code/web", app: "" },
+      { pid: 2, cwd: "~/code/web", app: "" },
+      { pid: 3, cwd: "/srv/it's", app: "" },
+      { pid: 4, cwd: "", app: "Windows Terminal" },
+    ])).toEqual(["cd ~/code/web && claude --continue", "cd '/srv/it'\\''s' && claude --continue", "claude --continue"]);
+    expect(sessionLine({ pid: 4, cwd: "", app: "Windows Terminal" })).toBe("Unknown folder · Windows Terminal");
+  });
+  it("no CLI choices where the engine has no CLI logins", async () => {
+    const { switchChoices } = await import("./logic");
+    const a = { id: "x", savedLogin: true, current: false, cli: { saved: true, savedAt: 1, current: false } } as unknown as Account;
+    const st = { cliSupported: false, settings: { cliOnSwitch: true } } as unknown as Status;
+    expect(switchChoices(st, a)).toEqual({ primary: "desktop", enabled: ["desktop"] });
+  });
+});

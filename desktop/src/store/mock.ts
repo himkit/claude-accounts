@@ -8,9 +8,9 @@
 // `?theme=light|dark` is read by main.tsx and forces the color scheme.
 
 import { create } from "zustand";
-import { orderAfterMove } from "~/core/logic";
+import { orderAfterMove, switchChoices } from "~/core/logic";
 import { liveUsageReason, relative, resetTime, usageBarLabel } from "~/core/format";
-import type { Account, CachedUsage, LiveRowState, Status, SyncResult, UsageBar } from "~/core/types";
+import type { Account, CachedUsage, CliSession, LiveRowState, Status, SyncResult, UsageBar } from "~/core/types";
 import type { AppStore, ConfirmText, UseAppStore } from "./contract";
 
 const A = "aaaa1111-0000-4000-8000-000000000001";
@@ -18,6 +18,11 @@ const S = "bbbb2222-0000-4000-8000-000000000002";
 const J = "cccc3333-0000-4000-8000-000000000003";
 const T = "dddd4444-0000-4000-8000-000000000004";
 const now = Math.floor(Date.now() / 1000);
+
+const DEMO_SESSIONS: CliSession[] = [
+  { pid: 1, cwd: "~/code/billing-api", app: "GNOME Terminal" },
+  { pid: 2, cwd: "~/code/web", app: "Visual Studio Code" },
+];
 
 export const DEMO_STATUS: Status = {
   current: A,
@@ -28,6 +33,10 @@ export const DEMO_STATUS: Status = {
   layoutProblems: [],
   pendingRecovery: false,
   paths: { app: "~/.config/Claude", base: "~/.local/share/claude-account-switcher", backups: "~/Backups/claude-sessions" },
+  cliCurrent: S,
+  cliRunning: true,
+  cliSupported: true,
+  cliStore: "file",
   settings: {
     syncOnSwitch: false,
     syncConfirmed: true,
@@ -39,6 +48,7 @@ export const DEMO_STATUS: Status = {
     order: [A, J, T],
     pinned: [S],
     liveUsage: true,
+    cliOnSwitch: false,
   },
   accounts: [
     {
@@ -46,18 +56,21 @@ export const DEMO_STATUS: Status = {
       current: true, hidden: false, owned: true, switchedAt: now - 3600,
       details: { email: "alex@example.com", displayName: "Alex", plan: "Max 5x", orgName: null },
       limit: { window: "5h", hitAt: now - 2 * 86400, resets: "9pm", resetsAt: now - 2 * 86400 + 9000 },
+      cli: { saved: true, savedAt: now - 900, current: false },
     },
     {
       id: S, name: "sam@example.com (Team)", sessions: 128, lastUsed: now - 7200, savedLogin: true, savedAt: now - 7200, savedMode: "switch",
       current: false, hidden: false, owned: true, switchedAt: now - 7200,
       details: { email: "sam@example.com", displayName: "Sam", plan: "Team (5x)", orgName: "Example Co" },
       limit: { window: "5h", hitAt: now - 1800, resets: "4:50pm", resetsAt: now + 5400 },
+      cli: { saved: true, savedAt: now - 300, current: true },
     },
     {
       id: J, name: "jordan@example.com", sessions: 37, lastUsed: now - 3 * 86400, savedLogin: true, savedAt: now - 3 * 86400, savedMode: "switch",
       current: false, hidden: false, owned: false, switchedAt: now - 3 * 86400,
       details: { email: "jordan@example.com", displayName: "Jordan", plan: "Pro", orgName: null },
       limit: { window: "week", hitAt: now - 86400, resets: "Mon 8:30pm", resetsAt: now + 3 * 86400 },
+      cli: { saved: false, savedAt: 0, current: false },
     },
     {
       id: T, name: "taylor@example.com", sessions: 0, lastUsed: 0, savedLogin: false, savedAt: 0, savedMode: "",
@@ -197,6 +210,8 @@ const store = create<AppStore>()((set, get) => ({
   liveCache: structuredClone(DEMO_LIVE),
   liveUsageProblem: null,
   pendingSwitch: init.pendingSwitch,
+  pendingTarget: "desktop",
+  pendingSessions: [],
   syncPreview: init.syncPreview,
   launchAtLogin: false,
   keepRunning: true,
@@ -241,7 +256,11 @@ const store = create<AppStore>()((set, get) => ({
     return `${a.limit.window === "week" ? "Weekly" : "5-hour"} limit resets ${resetTime(a.limit.resetsAt, now)}`;
   },
   pausedSubtitle: (p) => `Stopped ${p.stoppedAt.slice(11, 16)} · resets ${p.resets}`,
-  canRemove: (a) => !a.current,
+  canRemove: (a) => !a.current && !(a.cli?.current ?? false),
+  switchChoices: (a) => {
+    const st = get().status;
+    return st ? switchChoices(st, a) : { primary: null, enabled: [] };
+  },
   backupTitle: (b) => (b.kind === "pre-restore" ? `Before restore ${b.time ?? b.name}` : b.kind === "removed" ? `Removed account ${b.account ?? "?"} (${b.time ?? b.name})` : b.name),
   syncPrompt: () => {
     const r = get().syncPreview;
@@ -272,28 +291,45 @@ const store = create<AppStore>()((set, get) => ({
   closeWhatsNew: () => set({ whatsNewVersion: null }),
   openGitHub: () => {},
 
-  requestSwitch: (a) => set({ pendingSwitch: a }),
-  cancelSwitch: () => set({ pendingSwitch: null }),
+  requestSwitch: async (a, target) => {
+    const t = target ?? get().switchChoices(a).primary ?? "desktop";
+    set({ pendingSwitch: a, pendingTarget: t, pendingSessions: t !== "desktop" && get().status?.cliRunning ? DEMO_SESSIONS : [] });
+  },
+  cancelSwitch: () => set({ pendingSwitch: null, pendingSessions: [] }),
   confirmSwitch: async () => {
     const a = get().pendingSwitch;
     if (!a) return;
     const st = get().status;
-    set({ pendingSwitch: null });
+    const target = get().pendingTarget;
+    set({ pendingSwitch: null, pendingSessions: [] });
+    const withCli = (x: Account): Account => (x.cli ? { ...x, cli: { ...x.cli, current: x.id === a.id } } : x);
+    if (target === "cli") {
+      await get().perform("Switching the CLI…", []);
+      set((s) => ({
+        status: s.status ? { ...s.status, cliCurrent: a.id, cliRunning: false, accounts: s.status.accounts.map(withCli) } : s.status,
+        banner: { kind: "success", text: `The CLI now uses ${a.name}. 2 claude sessions were quit. To open them again, run:\ncd ~/code/billing-api && claude --continue\ncd ~/code/web && claude --continue` },
+      }));
+      return;
+    }
     await get().perform(`Switching to ${a.name}…`, []);
     if (!get().status) return;
     set((s) => ({
       status: st && s.status ? {
         ...s.status,
         current: a.id,
-        accounts: s.status.accounts.map((x) => ({ ...x, current: x.id === a.id, switchedAt: x.id === a.id ? Math.floor(Date.now() / 1000) : x.switchedAt })),
+        ...(target === "both" ? { cliCurrent: a.id, cliRunning: false } : {}),
+        accounts: s.status.accounts.map((x) => {
+          const y = { ...x, current: x.id === a.id, switchedAt: x.id === a.id ? Math.floor(Date.now() / 1000) : x.switchedAt };
+          return target === "both" ? withCli(y) : y;
+        }),
       } : s.status,
-      banner: { kind: "success", text: `Signed in as ${a.name}.` },
+      banner: { kind: "success", text: `Signed in as ${a.name}.${target === "both" ? " The CLI uses it too." : ""}` },
     }));
   },
   switchToNext: async () => {
     const s = get();
     const mine = s.visibleAccounts.filter((a) => a.owned && a.savedLogin && !a.current);
-    if (mine.length > 0) s.requestSwitch(mine[0]);
+    if (mine.length > 0) await s.requestSwitch(mine[0]);
   },
   addAccount: async () => { await get().perform("Saving your login…", []); set({ banner: { kind: "info", text: "Sign in to the new account in Claude. The app saves the login within 5 minutes, or when you switch." } }); },
   signInToSave: async (a) => { await get().perform(`Signing in to ${a.name}…`, []); set({ banner: { kind: "info", text: `Now sign in to ${a.name} in Claude. The app waits for the sign-in.` } }); },
@@ -314,6 +350,16 @@ const store = create<AppStore>()((set, get) => ({
   forget: async (a) => set((s) => (s.status ? {
     status: { ...s.status, accounts: s.status.accounts.map((x) => (x.id === a.id ? { ...x, savedLogin: false, savedAt: 0, savedMode: "" } : x)) },
     banner: { kind: "success", text: `Forgot the saved login of ${a.name}. Its sessions stay.` },
+  } : s)),
+  cliAdd: async () => {
+    await get().perform("Saving the CLI login…", []);
+    set((s) => ({
+      status: s.status ? { ...s.status, cliCurrent: "", accounts: s.status.accounts.map((x) => (x.cli ? { ...x, cli: { ...x.cli, current: false } } : x)) } : s.status,
+      banner: { kind: "info", text: "The claude CLI is signed out on this computer only. Run claude and sign in with the other account (/login). The app saves that login within 5 minutes. Do not use /logout: it ends the login on the server, and its saved copy stops working too." },
+    }));
+  },
+  cliForget: async (a) => set((s) => (s.status ? {
+    status: { ...s.status, accounts: s.status.accounts.map((x) => (x.id === a.id && x.cli ? { ...x, cli: { ...x.cli, saved: false, savedAt: 0 } } : x)) },
   } : s)),
   remove: async (a) => set((s) => (s.status ? {
     status: { ...s.status, accounts: s.status.accounts.filter((x) => x.id !== a.id) },

@@ -775,8 +775,8 @@ def test_windows_quit_keeps_cli():
         cleanup(tmp)
 
 
-def test_cli_logins_off_mac():
-    heading("claude CLI logins are off where they are not supported, and nothing else breaks")
+def test_cli_logins_off():
+    heading("claude CLI logins turned off: clear message, and nothing else breaks")
     tmp = tempfile.mkdtemp(prefix="engine-platform-")
     try:
         env = make_env(tmp)
@@ -789,10 +789,12 @@ def test_cli_logins_off_mac():
         login_as(app, a)
         os.makedirs(os.path.join(app, "claude-code-sessions", a, "org"))
         mod = load_engine(env, "engine_no_cli")
-        check("supported only on macOS", mod.CLI_SUPPORTED is (sys.platform == "darwin"))
+        check("supported on every platform", mod.CLI_SUPPORTED is True)
+        check("store per platform", mod.CLI_STORE == {"darwin": "keychain", "win32": "dpapi"}.get(sys.platform, "file"))
         mod.CLI_SUPPORTED = False
         st = mod.status()
         check("status has empty CLI fields", st["cliCurrent"] == "" and st["cliRunning"] is False
+              and st["cliSupported"] is False and st["cliStore"] == ""
               and not any(x["cli"]["current"] or x["cli"]["saved"] for x in st["accounts"]))
         mod.tick()
         for args in (["cli", "switch", a], ["cli", "add"], ["cli", "save"], ["cli", "sessions"], ["cli", "quit-sessions"]):
@@ -801,18 +803,319 @@ def test_cli_logins_off_mac():
                 err = ""
             except mod.Fail as e:
                 err = str(e)
-            check(f"{' '.join(args[:2])} says it is not supported", "only on macOS" in err, err)
+            check(f"{' '.join(args[:2])} says it is turned off", "turned off" in err, err)
         mod.add()
         login_as(app, b)
         mod.add()
         out = mod.switch(a, cli=True)
         check("switch --cli: the desktop switches, the CLI is kept with a message",
-              out.get("cli") == "kept" and "only on macOS" in out.get("cliMessage", "")
+              out.get("cli") == "kept" and "turned off" in out.get("cliMessage", "")
               and config_of(app)["lastKnownAccountUuid"] == a, str(out))
         s = mod.settings(); s["cliOnSwitch"] = True; mod.save_settings(s)
         check("the cliOnSwitch setting is ignored", "cli" not in mod.switch(b))
         check("remove works", mod.remove(a).get("ok") is True)
         check("~/.claude.json was never written", open(config, "rb").read() == before)
+    finally:
+        cleanup(tmp)
+
+
+def test_cli_logins_file_store():
+    """The scenarios of tests/cli_login_test.sh (macOS, Keychain) on the Linux and Windows stores: the
+    tokens of the CLI in use in ~/.claude/.credentials.json, saved logins in the data folder (Linux: mode
+    600 in a folder 700; Windows: DPAPI)."""
+    if sys.platform == "darwin":
+        heading("claude CLI logins, file store: skipped on macOS (tests/cli_login_test.sh covers the Keychain)")
+        return
+    heading("claude CLI logins on " + ("Windows (DPAPI)" if os.name == "nt" else "Linux (files 600)"))
+    tmp = tempfile.mkdtemp(prefix="engine-platform-")
+    try:
+        env = make_env(tmp)
+        home, sw, app = env["HOME"], env["CLAUDE_SWITCH_HOME"], env["CLAUDE_APP_DIR"]
+        creds = os.path.join(home, ".claude", ".credentials.json")
+        config = os.path.join(home, ".claude.json")
+        saved_dir = os.path.join(sw, "cli-logins")
+        ext = ".dpapi" if os.name == "nt" else ".json"
+        A, B, C, D = "AAAAAAAA-1", "BBBBBBBB-2", "CCCCCCCC-3", "DDDDDDDD-4"
+        for acc in (A, B):
+            os.makedirs(os.path.join(app, "claude-code-sessions", acc, "org"), exist_ok=True)
+
+        def E(*args):
+            return run_cli(env, *args)
+
+        def J(*args):
+            return run_json(env, *args)
+
+        def live_login(acc, rt):  # what `claude /login` leaves behind
+            os.makedirs(os.path.dirname(creds), exist_ok=True)
+            with open(creds, "w", encoding="utf-8") as f:
+                json.dump({"claudeAiOauth": {"refreshToken": rt, "accessToken": "at-" + rt},
+                           "mcpOAuth": {"srv": "keep-me"}}, f)
+            c = json.load(open(config, encoding="utf-8")) if os.path.exists(config) else {"numStartups": 7}
+            c["oauthAccount"] = {"accountUuid": acc, "emailAddress": acc + "@example.com"}
+            with open(config, "w", encoding="utf-8") as f:
+                json.dump(c, f)
+
+        def live():
+            return json.load(open(creds, encoding="utf-8")) if os.path.exists(creds) else {}
+
+        def live_rt():
+            return (live().get("claudeAiOauth") or {}).get("refreshToken", "")
+
+        mod = load_engine(env, "engine_cli_store")
+
+        def saved(acc):
+            mod_env = dict(os.environ)
+            try:
+                os.environ.update(env)
+                raw = mod.saved_get(acc)
+            finally:
+                os.environ.clear(); os.environ.update(mod_env)
+            return json.loads(raw) if raw else None
+
+        def saved_rt(acc):
+            b = saved(acc)
+            return b["claudeAiOauth"]["refreshToken"] if b else ""
+
+        def file_acct():
+            return (json.load(open(config, encoding="utf-8")).get("oauthAccount") or {}).get("accountUuid", "")
+
+        def acct(prefix):
+            return next(x for x in J("status")["accounts"] if x["id"].startswith(prefix))
+
+        def unreadable_by_others(path):
+            return os.name == "nt" or stat.S_IMODE(os.stat(path).st_mode) & 0o077 == 0
+
+        def tokens_in_data_folder(token):
+            for dp, _, fns in os.walk(sw):
+                for n in fns:
+                    p = os.path.join(dp, n)
+                    if os.name != "nt" and p.startswith(saved_dir + os.sep):
+                        continue  # Linux keeps the saved tokens here, mode 600
+                    if token.encode() in open(p, "rb").read():
+                        return p
+            return None
+
+        # save the CLI login in use
+        live_login(A, "rt-a1")
+        out = J("cli", "save")
+        check("cli save names the account", out.get("account") == A, str(out))
+        check("the tokens are saved", saved_rt(A) == "rt-a1")
+        check("the saved login has the oauthAccount", saved(A)["oauthAccount"]["emailAddress"] == A + "@example.com")
+        check("the saved login is a file of its own", os.path.exists(os.path.join(saved_dir, A + ext)))
+        check("saved login and folder: no access for others",
+              unreadable_by_others(os.path.join(saved_dir, A + ext))
+              and (os.name == "nt" or stat.S_IMODE(os.stat(saved_dir).st_mode) == 0o700))
+        check("no token anywhere else in the data folder", tokens_in_data_folder("rt-a1") is None,
+              str(tokens_in_data_folder("rt-a1")))
+        if os.name == "nt":
+            check("Windows: the saved file is encrypted",
+                  b"rt-a1" not in open(os.path.join(saved_dir, A + ext), "rb").read())
+        st = J("status")
+        check("status: CLI login saved, the CLI uses A",
+              acct("AAAA")["cli"]["saved"] and acct("AAAA")["cli"]["current"] and st["cliCurrent"] == A)
+        check("status: cliSupported and cliStore", st["cliSupported"] is True
+              and st["cliStore"] == ("dpapi" if os.name == "nt" else "file"))
+
+        # auto-save
+        live_login(A, "rt-a2")
+        E("tick")
+        check("tick saves the renewed token", saved_rt(A) == "rt-a2")
+        E("set", "autoSaveLogins", "off"); live_login(A, "rt-a3"); E("tick")
+        check("no auto-save when it is off", saved_rt(A) == "rt-a2")
+        E("set", "autoSaveLogins", "on")
+
+        # add a CLI login
+        out = J("cli", "add")
+        check("add saves the login in use first", saved_rt(A) == "rt-a3")
+        check("add removes the tokens from the live file", live_rt() == "" and "claudeAiOauth" not in live())
+        check("...but keeps the other keys (MCP logins)", live().get("mcpOAuth") == {"srv": "keep-me"})
+        check("...and the live file stays mode 600", unreadable_by_others(creds))
+        check("add removes oauthAccount from ~/.claude.json", file_acct() == "")
+        check("...and keeps the other keys", json.load(open(config, encoding="utf-8")).get("numStartups") == 7)
+        check("add warns not to use /logout", "/logout" in out.get("message", "") and "Mac" not in out["message"])
+        live_login(B, "rt-b1")
+        E("tick")
+        check("tick saves the new account", saved_rt(B) == "rt-b1")
+
+        # switch the CLI
+        live_login(B, "rt-b2")
+        out = J("cli", "switch", "AAAAAAAA")
+        check("switch saves the login in use first", saved_rt(B) == "rt-b2")
+        check("switch writes the tokens of A", live_rt() == "rt-a3")
+        check("...and keeps the MCP logins", live().get("mcpOAuth") == {"srv": "keep-me"})
+        check("...and the live file is mode 600", unreadable_by_others(creds))
+        check("switch sets the account in ~/.claude.json", file_acct() == A)
+        if os.name != "nt":
+            os.chmod(config, 0o640)
+            E("cli", "switch", "BBBBBBBB"); E("cli", "switch", "AAAAAAAA")
+            check("~/.claude.json keeps its own mode", stat.S_IMODE(os.stat(config).st_mode) == 0o640)
+        check("switch result", out.get("ok") is True and out.get("account") == A, str(out))
+        check("no journal left", not os.path.exists(os.path.join(sw, "journal.json")))
+        check("switch to the account in use changes nothing", J("cli", "switch", "AAAAAAAA").get("unchanged") is True)
+
+        # refusals
+        r = E("cli", "switch", "DDDD")
+        check("unknown account", r.returncode == 1 and "Unknown" in r.stderr, r.stderr)
+        os.makedirs(os.path.join(app, "claude-code-sessions", C, "org"), exist_ok=True)
+        r = E("cli", "switch", "CCCCCCCC")
+        check("no saved CLI login", r.returncode == 1 and "No CLI login" in r.stderr, r.stderr)
+        open(os.path.join(home, ".cli-running"), "w").close()
+        r = E("cli", "switch", "BBBBBBBB")
+        check("claude runs: refused", r.returncode == 1 and "claude runs" in r.stderr, r.stderr)
+        check("...nothing changed", live_rt() == "rt-a3" and file_acct() == A)
+        check("claude runs: add refused too", E("cli", "add").returncode == 1)
+        check("--force switches anyway", E("cli", "switch", "BBBBBBBB", "--force").returncode == 0 and file_acct() == B)
+        os.remove(os.path.join(home, ".cli-running"))
+        check("status: cliRunning off", J("status")["cliRunning"] is False)
+
+        # crash between the two writes
+        crash_env = dict(env, CLAUDE_SWITCH_CRASH_AFTER="cli-keychain")
+        run_cli(crash_env, "cli", "switch", "AAAAAAAA")
+        check("crashed: tokens of A, file still says B", live_rt() == "rt-a3" and file_acct() == B)
+        check("journal kept", os.path.exists(os.path.join(sw, "journal.json")))
+        E("tick")
+        check("tick does not save the mixed login", saved_rt(B) == "rt-b2")
+        check("status shows the pending recovery", J("status")["pendingRecovery"] is True)
+        out = J("recover")
+        check("recover finishes the switch", file_acct() == A and live_rt() == "rt-a3" and out.get("action") == "finished", str(out))
+        check("journal gone", not os.path.exists(os.path.join(sw, "journal.json")))
+        run_cli(dict(env, CLAUDE_SWITCH_CRASH_AFTER="cli-started"), "cli", "switch", "BBBBBBBB")
+        J("recover")
+        check("crash before any change: recover changes nothing", file_acct() == A and live_rt() == "rt-a3")
+
+        # files that cannot be read
+        good_cfg, good_creds = open(config, "rb").read(), open(creds, "rb").read()
+        for bad_name, bad in (("cut", good_cfg[:40]), ("empty", b""), ("list", b'["a list"]')):
+            with open(config, "wb") as f:
+                f.write(bad)
+            unchanged = lambda: (open(config, "rb").read() == bad and open(creds, "rb").read() == good_creds
+                                 and not os.path.exists(os.path.join(sw, "journal.json")))
+            r = E("cli", "switch", "BBBBBBBB")
+            check(f"{bad_name} ~/.claude.json: switch refused, nothing changed",
+                  r.returncode == 1 and "Cannot read ~/.claude.json" in r.stderr and unchanged(), r.stderr)
+            check(f"{bad_name} ~/.claude.json: add refused, nothing changed", E("cli", "add").returncode == 1 and unchanged())
+            check(f"{bad_name} ~/.claude.json: status and tick still work",
+                  E("status").returncode == 0 and E("tick").returncode == 0 and unchanged())
+        with open(config, "wb") as f:
+            f.write(good_cfg)
+        with open(creds, "w", encoding="utf-8") as f:
+            f.write("{not json")
+        r = E("cli", "switch", "BBBBBBBB")
+        check("live file that is not JSON: switch refused, nothing changed",
+              r.returncode == 1 and "not JSON" in r.stderr and open(creds, encoding="utf-8").read() == "{not json"
+              and not os.path.exists(os.path.join(sw, "journal.json")), r.stderr)
+        check("...status and tick still work", E("status").returncode == 0 and E("tick").returncode == 0)
+        with open(creds, "wb") as f:
+            f.write(good_creds)
+        os.remove(creds)
+        check("no live file at all: switch makes one, mode 600",
+              E("cli", "switch", "BBBBBBBB").returncode == 0 and live_rt() == "rt-b2" and unreadable_by_others(creds))
+        E("cli", "switch", "AAAAAAAA")
+
+        # desktop app and CLI together
+        login_as(app, A, "cookieA"); E("add"); login_as(app, B, "cookieB"); E("add"); login_as(app, A, "cookieA")
+        out = J("switch", "BBBBBBBB")
+        check("setting off: the CLI stays", file_acct() == A and "cli" not in out, str(out))
+        check("--cli: already there", J("switch", "AAAAAAAA", "--cli").get("cli") == "same")
+        E("set", "cliOnSwitch", "on")
+        out = J("switch", "BBBBBBBB")
+        check("setting on: the CLI follows", file_acct() == B and out.get("cli") == "switched", str(out))
+        J("switch", "AAAAAAAA", "--no-cli")
+        check("--no-cli: the desktop switches, the CLI stays", config_of(app)["lastKnownAccountUuid"] == A and file_acct() == B)
+
+        # an account known only to the CLI
+        live_login(D, "rt-d1"); J("cli", "save")
+        check("it shows in status", acct("DDDD")["cli"]["saved"] is True)
+        check("list has a CLI column", "CLI" in E("list").stdout)
+
+        # sessions (test mode)
+        check("cli sessions: none", J("cli", "sessions")["sessions"] == [])
+        with open(os.path.join(home, ".cli-running"), "w") as f:
+            json.dump([{"pid": 0, "cwd": "~/a", "app": "GNOME Terminal"}, {"pid": 0, "cwd": "~/b", "app": "Code", "stuck": True}], f)
+        out = J("cli", "quit-sessions")
+        check("a session that does not quit is reported", not out["ok"] and len(out["quit"]) == 1
+              and out["stillRunning"][0]["cwd"] == "~/b", str(out))
+        os.remove(os.path.join(home, ".cli-running"))
+
+        # forget and remove
+        J("cli", "forget", "DDDDDDDD")
+        check("cli forget deletes the saved file", not os.path.exists(os.path.join(saved_dir, D + ext)))
+        check("...and status shows it", acct("DDDD")["cli"]["saved"] is False)
+        E("cli", "switch", "BBBBBBBB"); login_as(app, A, "cookieA")
+        r = E("remove", "BBBBBBBB")
+        check("remove refuses the account the CLI uses", r.returncode == 1 and "claude CLI uses" in r.stderr, r.stderr)
+        E("cli", "switch", "AAAAAAAA")
+        E("remove", "BBBBBBBB")
+        check("remove deletes the CLI login too", not os.path.exists(os.path.join(saved_dir, B + ext)))
+        check("an odd account ID never leaves the folder",
+              os.path.dirname(mod._saved_path("../../etc/x")) == mod.CLI_SAVED_DIR)
+    finally:
+        cleanup(tmp)
+
+
+def test_cli_session_matcher():
+    heading("claude sessions on Linux and Windows: the CLI in terminals, never the desktop app or its copies")
+    tmp = tempfile.mkdtemp(prefix="engine-platform-")
+    try:
+        mod = load_engine(make_env(tmp), "engine_cli_sessions")
+        home, app = "/home/u", "/home/u/.config/Claude"
+        procs = {
+            10: {"ppid": 1, "exe": "/usr/lib/gnome-terminal/gnome-terminal-server", "args": "", "cwd": "", "name": "gnome-terminal-"},
+            11: {"ppid": 10, "exe": "/usr/bin/zsh", "args": "-zsh", "cwd": home, "name": "zsh"},
+            12: {"ppid": 11, "exe": "/home/u/.local/share/claude/versions/2.1.357", "args": "claude --resume",
+                 "cwd": home + "/code/api", "name": "claude"},
+            13: {"ppid": 12, "exe": "/home/u/.local/share/claude/versions/2.1.357", "args": "claude", "cwd": home, "name": "claude"},
+            14: {"ppid": 12, "exe": "/usr/bin/node", "args": "node /home/u/mcp/server.js", "cwd": home, "name": "node"},
+            20: {"ppid": 1, "exe": "/usr/share/code/code", "args": "", "cwd": "", "name": "code"},
+            21: {"ppid": 20, "exe": "/usr/bin/bash", "args": "bash", "cwd": "/srv/web", "name": "bash"},
+            22: {"ppid": 21, "exe": "/usr/bin/node", "args": "node /usr/lib/node_modules/@anthropic-ai/claude-code/cli.js -c",
+                 "cwd": "/srv/web", "name": "node"},
+            30: {"ppid": 1, "exe": "/usr/lib/claude-desktop/claude-desktop", "args": "", "cwd": "", "name": "claude-desktop"},
+            31: {"ppid": 30, "exe": "/usr/lib/claude-desktop/resources/disclaimer",
+                 "args": "disclaimer -- /home/u/.config/Claude/claude-code/2.1.353/x/claude", "cwd": "", "name": "disclaimer"},
+            32: {"ppid": 31, "exe": app + "/claude-code/2.1.353/x/claude", "args": "claude --args-from-env", "cwd": home, "name": "claude"},
+            40: {"ppid": 1, "exe": "/usr/bin/vim", "args": "vim claude", "cwd": home, "name": "vim"},
+        }
+        if os.name != "nt":  # POSIX /opt paths cannot be expressed as Windows realpaths
+            procs[41] = {"ppid": 1, "exe": "/opt/claude-desktop/claude", "args": "", "cwd": "", "name": "claude"}
+        out = mod.cli_sessions_from(procs, app, home, windows=False, own=None)
+        check("Linux: two sessions, the child claude and the desktop copies left out",
+              [s["pid"] for s in out] == [12, 22], str(out))
+        check("Linux: folder and app", out[0] == {"pid": 12, "cwd": "~/code/api", "app": "GNOME Terminal"}
+              and out[1] == {"pid": 22, "cwd": "/srv/web", "app": "Visual Studio Code"}, str(out))
+        check("Linux: the engine's own process never counts",
+              [s["pid"] for s in mod.cli_sessions_from(procs, app, home, own=12)] == [13, 22])
+        whome, wapp = "C:\\Users\\u", "C:\\Users\\u\\AppData\\Roaming\\Claude"
+        wprocs = {
+            100: {"ppid": 4, "exe": "", "args": "", "cwd": "", "name": "WindowsTerminal.exe"},
+            101: {"ppid": 100, "exe": "", "args": "", "cwd": "", "name": "pwsh.exe"},
+            102: {"ppid": 101, "exe": "C:\\Users\\u\\.local\\bin\\claude.exe", "args": "claude", "cwd": "", "name": "claude.exe"},
+            110: {"ppid": 4, "exe": "", "args": "", "cwd": "", "name": "Code.exe"},
+            111: {"ppid": 110, "exe": "", "args": "", "cwd": "", "name": "cmd.exe"},
+            112: {"ppid": 111, "exe": "C:\\Program Files\\nodejs\\node.exe",
+                  "args": '"C:\\Program Files\\nodejs\\node.exe" C:\\Users\\u\\AppData\\Roaming\\npm\\node_modules\\@anthropic-ai\\claude-code\\cli.js',
+                  "cwd": "", "name": "node.exe"},
+            120: {"ppid": 4, "exe": "C:\\Users\\u\\AppData\\Local\\AnthropicClaude\\app-1.0\\claude.exe", "args": "", "cwd": "", "name": "claude.exe"},
+            121: {"ppid": 120, "exe": wapp + "\\claude-code\\2.1.0\\claude.exe", "args": "", "cwd": "", "name": "claude.exe"},
+            130: {"ppid": 4, "exe": "C:\\Program Files\\nodejs\\node.exe", "args": "node C:\\mcp\\server.js", "cwd": "", "name": "node.exe"},
+            140: {"ppid": 4, "exe": "D:\\tools\\claude.exe", "args": "claude", "cwd": "", "name": "claude.exe"},
+        }
+        mod.CLAUDE_BIN = "C:\\Users\\u\\AppData\\Local\\AnthropicClaude\\claude.exe"
+        out = mod.cli_sessions_from(wprocs, wapp, whome, windows=True)
+        check("Windows: native and npm claude, never the desktop app or its copies",
+              out[:2] == [{"pid": 102, "cwd": "", "app": "Windows Terminal"}, {"pid": 112, "cwd": "", "app": "Visual Studio Code"}], str(out))
+        check("Windows: a claude.exe in an unknown folder counts as a session", [x["pid"] for x in out] == [102, 112, 140], str(out))
+        anc = mod._ancestor_pids()
+        check("ancestors: this process and its parent", os.getpid() in anc and os.getppid() in anc, str(anc))
+        if sys.platform.startswith("linux"):
+            real = mod._linux_procs()
+            check("Linux: /proc is read, with this process in it", os.getpid() in real and real[os.getpid()]["exe"])
+            check("Linux: a real scan runs", isinstance(mod.cli_sessions_from(real, mod.APP, os.path.expanduser("~"), own=os.getpid()), list))
+        if os.name == "nt":
+            real = mod._windows_procs()
+            check("Windows: the snapshot has this process with its path", os.getpid() in real and real[os.getpid()]["name"])
+            check("Windows: pid_alive is true for this process and false for a gone one",
+                  mod.pid_alive(os.getpid()) and not mod.pid_alive(4194300))
     finally:
         cleanup(tmp)
 
@@ -1003,7 +1306,9 @@ def main():
     test_linux_process_matcher()
     test_windows_process_kind()
     test_windows_quit_keeps_cli()
-    test_cli_logins_off_mac()
+    test_cli_logins_off()
+    test_cli_logins_file_store()
+    test_cli_session_matcher()
     test_open_claude_detached()
     test_end_journal()
     test_concurrent_json_writes()

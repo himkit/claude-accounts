@@ -409,9 +409,9 @@ describe("switch flow", () => {
     const order: string[] = [];
     const origRequestSwitch = s(h).requestSwitch;
     h.store.setState({
-      requestSwitch: (a) => {
+      requestSwitch: async (a) => {
         order.push("requestSwitch");
-        origRequestSwitch(a);
+        await origRequestSwitch(a);
       },
     });
     h.showWindow.mockImplementation(async () => {
@@ -1232,5 +1232,133 @@ describe("prefs-backed settings and host actions", () => {
     expect(s(h).notificationsAllowed()).toBe(false);
     await h.notifier.start();
     expect(s(h).notificationsAllowed()).toBe(true);
+  });
+});
+
+describe("claude CLI logins", () => {
+  const cliStatus = (over: Partial<Status> = {}, cliOnSwitch = false): Status => {
+    const base = makeStatus();
+    return {
+      ...base,
+      cliSupported: true,
+      cliStore: "file",
+      cliCurrent: A,
+      cliRunning: false,
+      settings: { ...base.settings, cliOnSwitch },
+      accounts: [
+        acct(A, { name: "alex@example.com", current: true, savedLogin: true, cli: { saved: true, savedAt: 1, current: true } }),
+        acct(B, { name: "sam@example.com", savedLogin: true, cli: { saved: true, savedAt: 1, current: false } }),
+        acct(C, { name: "cli@example.com", cli: { saved: true, savedAt: 1, current: false } }),
+      ],
+      ...over,
+    };
+  };
+  const sessions = [{ pid: 7, cwd: "~/code/web", app: "GNOME Terminal" }, { pid: 8, cwd: "~/my app", app: "" }];
+
+  it("the main button follows the cliOnSwitch setting", async () => {
+    const h = harness({ status: cliStatus() });
+    await s(h).refresh();
+    expect(s(h).switchChoices(s(h).account(B)!)).toEqual({ primary: "desktop", enabled: ["both", "desktop", "cli"] });
+    expect(s(h).switchChoices(s(h).account(C)!)).toEqual({ primary: "cli", enabled: ["cli"] });
+    h.status = cliStatus({}, true);
+    await s(h).refresh();
+    expect(s(h).switchChoices(s(h).account(B)!).primary).toBe("both");
+    expect(s(h).switchChoices(s(h).account(A)!)).toEqual({ primary: null, enabled: [] });
+  });
+
+  it("switch CLI only: no sessions, no quit, banner says to start claude again", async () => {
+    const h = harness({ status: cliStatus() });
+    await s(h).refresh();
+    h.responses.set("cli sessions", { ok: true, output: JSON.stringify({ sessions: [] }) });
+    await s(h).requestSwitch(s(h).account(B)!, "cli");
+    expect(s(h).pendingTarget).toBe("cli");
+    expect(s(h).pendingSessions).toEqual([]);
+    await s(h).confirmSwitch();
+    expect(h.calls).toContainEqual(["cli", "switch", B]);
+    expect(h.calls.some((c) => c[0] === "cli" && c[1] === "quit-sessions")).toBe(false);
+    expect(h.calls.some((c) => c[0] === "switch")).toBe(false);
+    expect(s(h).banner).toEqual({ kind: "success", text: "The CLI now uses sam@example.com. Start claude again in your terminals." });
+  });
+
+  it("switch CLI only with open sessions: lists them, quits them, then switches, with resume commands", async () => {
+    const h = harness({ status: cliStatus({ cliRunning: true }) });
+    await s(h).refresh();
+    h.responses.set("cli sessions", { ok: true, output: JSON.stringify({ sessions }) });
+    h.responses.set("cli quit-sessions", { ok: true, output: JSON.stringify({ ok: true, quit: sessions, stillRunning: [] }) });
+    await s(h).requestSwitch(s(h).account(B)!, "cli");
+    expect(s(h).pendingSessions).toEqual(sessions);
+    await s(h).confirmSwitch();
+    const quitAt = h.calls.findIndex((c) => c.join(" ") === "cli quit-sessions");
+    const switchAt = h.calls.findIndex((c) => c.join(" ") === `cli switch ${B}`);
+    expect(quitAt).toBeGreaterThanOrEqual(0);
+    expect(switchAt).toBeGreaterThan(quitAt);
+    expect(s(h).banner?.text).toBe(
+      "The CLI now uses sam@example.com. 2 claude sessions were quit. To open them again, run:\n" +
+        "cd ~/code/web && claude --continue\ncd ~/'my app' && claude --continue",
+    );
+  });
+
+  it("a session that does not quit stops the switch, and the banner names it", async () => {
+    const h = harness({ status: cliStatus({ cliRunning: true }) });
+    await s(h).refresh();
+    h.responses.set("cli sessions", { ok: true, output: JSON.stringify({ sessions }) });
+    h.responses.set("cli quit-sessions", { ok: true, output: JSON.stringify({ ok: false, quit: [sessions[1]], stillRunning: [sessions[0]] }) });
+    await s(h).requestSwitch(s(h).account(B)!, "cli");
+    await s(h).confirmSwitch();
+    expect(h.calls.some((c) => c[0] === "cli" && c[1] === "switch")).toBe(false);
+    expect(s(h).banner).toEqual({
+      kind: "error",
+      text: "1 claude session did not quit, so the CLI did not switch: ~/code/web · GNOME Terminal. Quit it in its terminal (type /exit), then switch again.",
+    });
+  });
+
+  it("desktop and CLI together: --cli, and the banner says the CLI follows", async () => {
+    const h = harness({ status: cliStatus() });
+    await s(h).refresh();
+    h.responses.set("cli sessions", { ok: true, output: JSON.stringify({ sessions: [] }) });
+    h.responses.set(`switch ${B} --cli`, { ok: true, output: JSON.stringify({ ok: true, shared: 0, cli: "switched" }) });
+    h.responses.set(`verify ${B}`, { ok: true, output: JSON.stringify({ ok: true }) });
+    await s(h).requestSwitch(s(h).account(B)!, "both");
+    await s(h).confirmSwitch();
+    expect(s(h).banner).toEqual({ kind: "success", text: "Signed in as sam@example.com. The CLI uses it too." });
+  });
+
+  it("desktop switch where the CLI was kept: a warning with the engine's reason", async () => {
+    const h = harness({ status: cliStatus() });
+    await s(h).refresh();
+    h.responses.set(`switch ${B} --cli`, { ok: true, output: JSON.stringify({ ok: true, cli: "kept", cliMessage: "claude runs in a terminal." }) });
+    h.responses.set(`verify ${B}`, { ok: true, output: JSON.stringify({ ok: true }) });
+    h.responses.set("cli sessions", { ok: true, output: JSON.stringify({ sessions: [] }) });
+    await s(h).requestSwitch(s(h).account(B)!, "both");
+    await s(h).confirmSwitch();
+    expect(s(h).banner).toEqual({ kind: "warning", text: "Signed in as sam@example.com. The CLI did not switch: claude runs in a terminal." });
+  });
+
+  it("desktop only while cliOnSwitch is on passes --no-cli and reads no sessions", async () => {
+    const h = harness({ status: cliStatus({}, true) });
+    await s(h).refresh();
+    h.responses.set(`verify ${B}`, { ok: true, output: JSON.stringify({ ok: true }) });
+    await s(h).requestSwitch(s(h).account(B)!, "desktop");
+    await s(h).confirmSwitch();
+    expect(h.calls).toContainEqual(["switch", B, "--no-cli"]);
+    expect(h.calls.some((c) => c[0] === "cli")).toBe(false);
+  });
+
+  it("add a CLI login shows the engine's message; forget runs cli forget", async () => {
+    const h = harness({ status: cliStatus() });
+    await s(h).refresh();
+    h.responses.set("cli add", { ok: true, output: JSON.stringify({ ok: true, saved: A, message: "Run claude and /login." }) });
+    await s(h).cliAdd();
+    expect(s(h).banner).toEqual({ kind: "info", text: "Run claude and /login." });
+    await s(h).cliForget(s(h).account(C)!);
+    expect(h.calls).toContainEqual(["cli", "forget", C]);
+  });
+
+  it("an engine refusal of cli add shows as an error", async () => {
+    const h = harness({ status: cliStatus() });
+    await s(h).refresh();
+    h.responses.set("cli add", { ok: false, output: "claude runs in a terminal. Quit every claude session first." });
+    await s(h).cliAdd();
+    expect(s(h).banner).toEqual({ kind: "error", text: "claude runs in a terminal. Quit every claude session first." });
   });
 });

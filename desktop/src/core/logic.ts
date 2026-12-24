@@ -14,11 +14,13 @@ import {
 import type {
   Account,
   CachedUsage,
+  CliSession,
   LiveAccountUsage,
   LiveLimit,
   LiveRowState,
   PausedSession,
   Status,
+  SwitchTarget,
   UsageBar,
   UsageWarning,
 } from "./types";
@@ -386,3 +388,81 @@ export function emphasizedSwitchId(
 }
 
 export { accountTitle };
+
+// ---------- the claude CLI (Logic.swift SwitchTarget / switchChoices, Model.swift CliSession) ----------
+
+/** The claude CLI uses `a` now. */
+export function cliCurrent(a: Account): boolean {
+  return a.cli?.current ?? false;
+}
+
+/** A CLI login is saved for `a`. */
+export function cliSaved(a: Account): boolean {
+  return a.cli?.saved ?? false;
+}
+
+/** The engine can switch CLI logins. An older engine (no cliSupported) could not off macOS, and the
+ * desktop app always runs the engine it ships with, so absent means no. */
+export function cliSupported(s: Status): boolean {
+  return s.cliSupported === true;
+}
+
+/** The claude CLI's account, or null when the CLI is signed out or the engine is older. */
+export function cliAccount(s: Status): Account | null {
+  return s.cliCurrent ? account(s, s.cliCurrent) : null;
+}
+
+/** The desktop app and the claude CLI use different accounts (and the CLI uses one). */
+export function cliDiffers(s: Status): boolean {
+  const c = cliAccount(s);
+  return c !== null && c.id !== s.current;
+}
+
+/** The Switch control of one account: what the main button does and which targets the menu allows. */
+export interface SwitchChoices {
+  /** What a click on the main button does; null when there is nothing to switch. */
+  primary: SwitchTarget | null;
+  enabled: SwitchTarget[];
+}
+
+/** The desktop app needs a saved login, the CLI a saved CLI login; the main button follows the
+ * "Switch the CLI with the desktop app" setting when both are possible. */
+export function switchChoices(s: Status, a: Account): SwitchChoices {
+  const desktop = a.savedLogin && !a.current;
+  const cli = cliSupported(s) && cliSaved(a) && !cliCurrent(a);
+  const enabled: SwitchTarget[] = [];
+  if (desktop && cli) enabled.push("both");
+  if (desktop) enabled.push("desktop");
+  if (cli) enabled.push("cli");
+  const primary: SwitchTarget | null =
+    s.settings.cliOnSwitch === true && desktop && cli ? "both" : desktop ? "desktop" : cli ? "cli" : null;
+  return { primary, enabled };
+}
+
+export const SWITCH_TARGET_TEXT: Record<SwitchTarget, { menu: string; detail: string; help: string }> = {
+  both: { menu: "Switch desktop app and CLI", detail: "Desktop + CLI", help: "Switch the desktop app and the CLI to this account" },
+  desktop: { menu: "Switch desktop app only", detail: "Desktop app", help: "Switch the desktop app to this account" },
+  cli: { menu: "Switch CLI only", detail: "CLI only", help: "Switch the CLI to this account" },
+};
+
+/** One line of the quit list: "~/code/web · GNOME Terminal". */
+export function sessionLine(x: CliSession): string {
+  return [x.cwd === "" ? "Unknown folder" : x.cwd, x.app].filter((p) => p !== "").join(" · ");
+}
+
+function shellQuote(v: string): string {
+  return "'" + v.replace(/'/g, "'\\''") + "'";
+}
+
+/** The command that opens a quit session's conversation again, in its folder. */
+export function resumeCommand(x: CliSession): string {
+  if (x.cwd === "") return "claude --continue";
+  const plain = /^[A-Za-z0-9_./~+-]+$/.test(x.cwd);
+  const path = plain ? x.cwd : x.cwd.startsWith("~/") ? "~/" + shellQuote(x.cwd.slice(2)) : shellQuote(x.cwd);
+  return `cd ${path} && claude --continue`;
+}
+
+/** The commands to open quit sessions again: one for each folder. */
+export function resumeCommands(sessions: CliSession[]): string[] {
+  return [...new Set(sessions.map(resumeCommand))];
+}

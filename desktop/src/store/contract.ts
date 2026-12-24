@@ -11,14 +11,17 @@ import type {
   BackupInfo,
   Banner,
   CachedUsage,
+  CliSession,
   EngineResult,
   LiveRowState,
   PausedSession,
   ShortcutKey,
   Status,
+  SwitchTarget,
   SyncResult,
   UpdateInfo,
 } from "~/core/types";
+import type { SwitchChoices } from "~/core/logic";
 
 export type Platform = "macos" | "linux" | "windows";
 
@@ -43,6 +46,10 @@ export interface AppStore {
   liveUsageProblem: string | null;
   /** The account the user asked to switch to and must confirm; the UI shows the dialog. */
   pendingSwitch: Account | null;
+  /** What the pending switch changes: the desktop app, the CLI, or both. */
+  pendingTarget: SwitchTarget;
+  /** The claude sessions in terminals that quit before the pending switch, when it changes the CLI. */
+  pendingSessions: CliSession[];
   /** The dry-run result the user must confirm before the real sync. */
   syncPreview: SyncResult | null;
   launchAtLogin: boolean;
@@ -75,6 +82,8 @@ export interface AppStore {
   resetLine(accountId: string): string | null;
   pausedSubtitle(p: PausedSession): string;
   canRemove(a: Account): boolean;
+  /** What the Switch control of `a` can change; the main button does `primary`. */
+  switchChoices(a: Account): SwitchChoices;
   backupTitle(b: BackupInfo): string;
   /** Title and text of the sync confirmation for the current `syncPreview`. */
   syncPrompt(): ConfirmText | null;
@@ -102,7 +111,9 @@ export interface AppStore {
   openGitHub(): void;
 
   // ---- actions (the UI confirmed first)
-  requestSwitch(a: Account): void;
+  /** Ask to switch `a`; `target` defaults to the main button's (switchChoices). When the CLI switches too,
+   * the claude sessions in terminals are read first, so the dialog can list the ones that will quit. */
+  requestSwitch(a: Account, target?: SwitchTarget): Promise<void>;
   cancelSwitch(): void;
   confirmSwitch(): Promise<void>;
   /** The shortcut: refresh, then ask to switch to the next account that is mine with a saved login. */
@@ -119,6 +130,10 @@ export interface AppStore {
   backup(): Promise<void>;
   rename(a: Account, name: string): Promise<void>;
   forget(a: Account): Promise<void>;
+  /** Save the CLI login in use, then sign the CLI out on this computer only (the user runs /login next). */
+  cliAdd(): Promise<void>;
+  /** Delete the saved CLI login of `a`. */
+  cliForget(a: Account): Promise<void>;
   remove(a: Account): Promise<void>;
   setHidden(a: Account, hide: boolean): Promise<void>;
   setPinned(a: Account, pin: boolean): Promise<void>;

@@ -17,7 +17,7 @@ Commands:
   restore <name>              restore a backup (the current state is backed up first)
   forget <account>            delete the saved login of an account
   cli switch <account> [--force]  make the claude CLI use the saved CLI login of <account>
-  cli add [--force]           save the CLI login in use, then sign the CLI out on this Mac only
+  cli add [--force]           save the CLI login in use, then sign the CLI out on this computer only
   cli save                    save the CLI login in use now (the app also does it every 5 minutes)
   cli forget <account>        delete the saved CLI login of an account
   cli sessions                list the claude sessions in terminals (process, folder, app)
@@ -36,6 +36,9 @@ stdout. Exit codes: 0 done, 1 failed, 2 wrong command line (nothing was changed)
 "ERROR: <message>". With --json they are {"error": {"code": "...", "message": "..."}}. Codes: usage,
 unknown_account, ambiguous_account, no_saved_login, account_in_use, no_backup, no_mine_accounts,
 cli_running, cli_signed_out, busy, recovery_needed, unknown_layout, unsupported, failed (any other).
+
+CLI logins on every platform: the tokens in use are in the Keychain (macOS) or ~/.claude/.credentials.json
+(Linux, Windows); saved logins in the Keychain, in files with mode 600 (Linux), or DPAPI files (Windows).
 
 claude CLI logins: never type /logout in claude. It ends the login on the server, and the saved copy
 stops working too. To add an account, use `cli add`, then /login. Quit every claude session before a
@@ -196,15 +199,22 @@ VERSIONS_KEY = "verifiedVersions" if IS_MAC else f"verifiedVersions.{PLATFORM_NA
 BACKUPS = os.environ.get("CLAUDE_SWITCH_BACKUPS", f"{HOME}/Backups/claude-sessions")
 OLD_LABELS = os.path.join(HOME, ".claude", "account-labels.txt")
 CLI_JSON = os.path.join(HOME, ".claude.json")
-# The login of the claude CLI (README, "The claude CLI"): its tokens are in this Keychain item (account: the
-# macOS user name), its account is the "oauthAccount" key of CLI_JSON. Only the default config folder:
-# with CLAUDE_CONFIG_DIR, Claude Code uses other places.
+# The login of the claude CLI (README, "The claude CLI"): its account is the "oauthAccount" key of CLI_JSON,
+# its tokens are on macOS in the Keychain item CLI_SERVICE (account: the macOS user name) and on Linux and
+# Windows in the file CLI_CREDS, which Claude Code itself keeps with mode 600. Only the default config
+# folder: with CLAUDE_CONFIG_DIR, Claude Code uses other places.
 CLI_SERVICE = "Claude Code-credentials"
-# Saved CLI logins: one Keychain item per account under this service, never a file.
+CLI_CREDS = os.path.join(HOME, ".claude", ".credentials.json")
+# Saved CLI logins, one per account, never in a file readable by others:
+#   macOS:   a Keychain item per account under CLI_SAVED_SERVICE;
+#   Linux:   CLI_SAVED_DIR/<account>.json, folder 700, file 600 (as Claude Code keeps its own tokens);
+#   Windows: CLI_SAVED_DIR\<account>.dpapi, encrypted for this Windows user with DPAPI.
 CLI_SAVED_SERVICE = "Claude Accounts CLI"
+CLI_SAVED_DIR = os.path.join(BASE, "cli-logins")
+CLI_STORE = "keychain" if IS_MAC else "dpapi" if IS_WIN else "file"
 CLI_LOGINS = os.path.join(BASE, "cli-logins.json")  # {account: {savedAt, mode}}; no secrets
 SECURITY = os.environ.get("CLAUDE_SWITCH_SECURITY", "/usr/bin/security")
-CLI_SUPPORTED = IS_MAC  # CLI logins use the macOS Keychain; Linux and Windows have no storage for them yet
+CLI_SUPPORTED = True  # every platform; kept as a switch so a host or test can turn CLI logins off
 TEST = bool(os.environ.get("CLAUDE_SWITCH_TEST"))
 CLAUDE_BIN = os.environ.get("CLAUDE_SWITCH_CLAUDE_BIN") or _default_claude_bin()
 BUNDLE_ID = "com.anthropic.claudefordesktop"
@@ -1159,12 +1169,137 @@ def save_current(mode="switch"):
 # copy put back makes the server lock out that whole login, so: save the login in use before
 # every change, never change it while claude runs in a terminal, and never send /logout.
 
-CLI_UNSUPPORTED = "Switching the claude CLI login works only on macOS in this version."
+CLI_UNSUPPORTED = "Switching the claude CLI login is turned off in this copy of the engine."
+# Where the tokens of the CLI in use live, for messages.
+CLI_LIVE_NAME = f'the Keychain item "{CLI_SERVICE}"' if IS_MAC else "~/.claude/.credentials.json"
 
 
 def require_cli():
     if not CLI_SUPPORTED:
         raise Fail(CLI_UNSUPPORTED, "unsupported")
+
+
+def write_private(path, text):
+    """Write a secret file: a temporary file with mode 600 from its first byte, fsync, then rename, so no
+    other user can ever read it and a crash leaves the old file or the new one, never half of one."""
+    folder = os.path.dirname(path)
+    if not os.path.isdir(folder):
+        os.makedirs(folder, mode=0o700, exist_ok=True)
+    tmp = f"{path}.{os.urandom(6).hex()}.tmp"
+    data = text.encode("utf-8") if isinstance(text, str) else text
+    try:
+        fd = os.open(long_path(tmp), os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        replace_path(tmp, path, what=f"Cannot write {path}")
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.remove(long_path(tmp))
+        raise
+    if not IS_WIN:
+        os.chmod(path, 0o600)
+
+
+def _dpapi(data, protect):
+    """Windows DPAPI: encrypt (protect=True) or decrypt bytes for the Windows user who runs the engine.
+    Another user, or a copy of the file on another computer, cannot decrypt them."""
+    import ctypes
+    from ctypes import wintypes
+
+    class Blob(ctypes.Structure):  # DATA_BLOB
+        _fields_ = [("cbData", wintypes.DWORD), ("pbData", ctypes.POINTER(ctypes.c_char))]
+
+    def blob(b):
+        buf = ctypes.create_string_buffer(b, len(b))
+        return Blob(len(b), ctypes.cast(buf, ctypes.POINTER(ctypes.c_char))), buf
+
+    crypt32 = ctypes.WinDLL("crypt32", use_last_error=True)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    fn = crypt32.CryptProtectData if protect else crypt32.CryptUnprotectData
+    fn.argtypes = [ctypes.POINTER(Blob), ctypes.c_void_p, ctypes.POINTER(Blob), ctypes.c_void_p,
+                   ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(Blob)]
+    fn.restype = wintypes.BOOL
+    kernel32.LocalFree.argtypes = [ctypes.c_void_p]
+    kernel32.LocalFree.restype = ctypes.c_void_p
+    inp, _keep_in = blob(data)
+    ent, _keep_ent = blob(b"Claude Accounts CLI login")
+    out = Blob()
+    if not fn(ctypes.byref(inp), None, ctypes.byref(ent), None, None, 0x1, ctypes.byref(out)):  # UI_FORBIDDEN
+        raise Fail(f"Cannot {'encrypt' if protect else 'decrypt'} a saved CLI login (Windows error "
+                   f"{ctypes.get_last_error()}).")
+    try:
+        return ctypes.string_at(out.pbData, out.cbData)
+    finally:
+        kernel32.LocalFree(ctypes.cast(out.pbData, ctypes.c_void_p))
+
+
+def cli_live_raw():
+    """The tokens of the CLI in use as text, or None when there are none."""
+    if IS_MAC:
+        return kc_get(CLI_SERVICE, cli_user())
+    try:
+        with open(long_path(CLI_CREDS), encoding="utf-8") as f:
+            return f.read()
+    except FileNotFoundError:
+        return None
+    except OSError as e:
+        raise Fail(f"Cannot read {CLI_LIVE_NAME}: {e}. Nothing was changed.")
+
+
+def cli_live_write(value):
+    """Replace the tokens of the CLI in use. Checks that the new value stayed."""
+    if IS_MAC:
+        kc_set(CLI_SERVICE, cli_user(), value)
+        return
+    write_private(CLI_CREDS, value)
+    if cli_live_raw() != value:
+        raise Fail(f"Cannot write {CLI_LIVE_NAME}: the value did not stay.")
+
+
+def _saved_path(acc):
+    """The file of a saved CLI login (Linux, Windows). An account ID that is not a plain UUID gets a hash
+    as its name, so no ID can point outside the folder."""
+    name = acc if re.fullmatch(r"[A-Za-z0-9-]{1,80}", acc or "") else "x-" + hashlib.sha256(acc.encode()).hexdigest()[:40]
+    return os.path.join(CLI_SAVED_DIR, name + (".dpapi" if IS_WIN else ".json"))
+
+
+def saved_get(acc):
+    """The saved CLI login of `acc` as text, or None."""
+    if IS_MAC:
+        return kc_get(CLI_SAVED_SERVICE, acc)
+    path = _saved_path(acc)
+    try:
+        with open(long_path(path), "rb") as f:
+            data = f.read()
+    except FileNotFoundError:
+        return None
+    except OSError as e:
+        raise Fail(f"Cannot read the saved CLI login of {acc[:8]}: {e}")
+    if IS_WIN:
+        data = _dpapi(data, False)
+    return data.decode("utf-8", errors="replace")
+
+
+def saved_set(acc, value):
+    if IS_MAC:
+        kc_set(CLI_SAVED_SERVICE, acc, value)
+        return
+    if not IS_WIN and os.path.isdir(CLI_SAVED_DIR):
+        os.chmod(CLI_SAVED_DIR, 0o700)
+    data = value.encode("utf-8")
+    write_private(_saved_path(acc), _dpapi(data, True) if IS_WIN else data)
+    if saved_get(acc) != value:
+        raise Fail(f"Cannot save the CLI login of {acc[:8]}: the value did not stay.")
+
+
+def saved_delete(acc):
+    if IS_MAC:
+        kc_delete(CLI_SAVED_SERVICE, acc)
+        return
+    with contextlib.suppress(FileNotFoundError):
+        os.remove(long_path(_saved_path(acc)))
 
 
 SECURITY_LINE_MAX = 4000  # `security -i` cuts longer lines
@@ -1246,11 +1381,11 @@ def cli_current():
 
 
 def cli_live_creds():
-    raw = kc_get(CLI_SERVICE, cli_user())
+    raw = cli_live_raw()
     try:
-        creds = json.loads(raw) if raw else {}
+        creds = json.loads(raw) if raw and raw.strip() else {}
     except ValueError:
-        raise Fail(f'The Keychain item "{CLI_SERVICE}" is not JSON. Nothing was changed.')
+        raise Fail(f"{CLI_LIVE_NAME[0].upper()}{CLI_LIVE_NAME[1:]} is not JSON. Nothing was changed.")
     return creds if isinstance(creds, dict) else {}
 
 
@@ -1273,6 +1408,9 @@ def cli_sessions():
             return []
         listed = read_json(path, None)
         return listed if isinstance(listed, list) else [{"pid": 0, "cwd": "~/project", "app": "Terminal"}]
+    if not IS_MAC:
+        procs = _windows_procs() if IS_WIN else _linux_procs()
+        return cli_sessions_from(procs, APP, os.path.expanduser("~"), windows=IS_WIN, own=os.getpid())
     rows, progs = {}, {}
     for line in subprocess.run(["ps", "-axo", "pid=,ppid=,args="], capture_output=True, text=True).stdout.splitlines():
         parts = line.split(None, 2)
@@ -1315,6 +1453,181 @@ def cli_sessions():
     return [{"pid": p, "cwd": short(cwds.get(p, "")), "app": app_of(p)} for p in sorted(pids)]
 
 
+# Programs between a claude session and the window it runs in: skipped when naming the app of a session.
+CLI_HOPS = {"sh", "bash", "zsh", "fish", "dash", "ksh", "mksh", "tcsh", "csh", "nu", "xonsh", "elvish", "env",
+            "sudo", "doas", "su", "login", "script", "nohup", "timeout", "setsid", "npm", "npx", "pnpm", "yarn",
+            "node", "bun", "claude", "cmd", "powershell", "pwsh", "conhost", "openconsole", "wsl", "wslhost",
+            "disclaimer", "systemd", "init"}
+# Window apps by program name (lower case, no .exe); any other name is shown as it is.
+CLI_APP_NAMES = {"gnome-terminal-server": "GNOME Terminal", "kgx": "Console", "ptyxis": "Ptyxis",
+                 "ptyxis-agent": "Ptyxis", "konsole": "Konsole", "xfce4-terminal": "Xfce Terminal",
+                 "tilix": "Tilix", "terminator": "Terminator", "kitty": "kitty", "alacritty": "Alacritty",
+                 "wezterm-gui": "WezTerm", "ghostty": "Ghostty", "foot": "foot", "xterm": "xterm",
+                 "urxvt": "urxvt", "st": "st", "code": "Visual Studio Code", "code-insiders": "VS Code Insiders",
+                 "codium": "VSCodium", "cursor": "Cursor", "windsurf": "Windsurf", "zed": "Zed",
+                 "zed-editor": "Zed", "tmux": "tmux", "tmux: server": "tmux", "screen": "screen",
+                 "sshd": "SSH", "windowsterminal": "Windows Terminal", "explorer": "Explorer",
+                 "idea": "IntelliJ IDEA", "pycharm": "PyCharm", "webstorm": "WebStorm", "goland": "GoLand"}
+
+
+def cli_sessions_from(procs, app_dir, home, windows=False, own=None):
+    """The claude sessions among `procs` ({pid: {"ppid", "exe", "args", "cwd", "name"}}): [{pid, cwd, app}].
+    Linux and Windows. The copies of Claude Code inside the desktop app (under `app_dir`) and the desktop
+    app itself do not count; a claude process started by another one is part of that session. Pure, so
+    every platform can test both."""
+    sep = "\\" if windows else "/"
+    norm = (lambda p: ntpath.normcase(ntpath.normpath(p))) if windows else (lambda p: p)
+    app_root = norm(app_dir).rstrip(sep) + sep if app_dir else None
+
+    def prog_name(p):
+        exe = p.get("exe") or ""
+        base = (ntpath.basename(exe) if windows else os.path.basename(exe)) or p.get("name") or ""
+        base = base.lower()
+        return base[:-4] if base.endswith(".exe") else base
+
+    def is_claude(pid):
+        p = procs[pid]
+        exe = p.get("exe") or ""
+        if not exe or pid == own:
+            return False
+        if exe.endswith(" (deleted)"):  # Linux: claude was updated while it runs
+            exe = exe[:-len(" (deleted)")]
+        if app_root and norm(exe).startswith(app_root):
+            return False
+        name = prog_name(p)
+        if windows:
+            if name == "claude":  # a claude.exe in an unknown folder counts: better a question than a lost login
+                return windows_process_kind(exe, CLAUDE_BIN, app_dir) != "desktop"
+        else:
+            if _linux_desktop_install_path(exe):
+                return False
+            if CLI_PROGRAM.search(exe) or _linux_cli_exe(exe):
+                return True
+        if name in ("node", "bun"):
+            first = (p.get("args") or "").replace("\\", "/").split(" -", 1)[0]
+            return bool(CLI_PACKAGE.search(first))
+        return False
+
+    def app_of(pid):
+        seen, pid = set(), procs[pid].get("ppid")
+        while pid in procs and pid not in seen and pid not in (0, 1):
+            seen.add(pid)
+            name = prog_name(procs[pid])
+            if name and name not in CLI_HOPS:
+                return CLI_APP_NAMES.get(name, name)
+            pid = procs[pid].get("ppid")
+        return ""
+
+    def short(path):
+        if not path:
+            return ""
+        if windows:
+            h = norm(home).rstrip("\\")
+            return "~" + path[len(h):] if norm(path) == h or norm(path).startswith(h + "\\") else path
+        return "~" + path[len(home):] if path == home or path.startswith(home + "/") else path
+
+    claude = {pid for pid in procs if is_claude(pid)}
+    tops = sorted(pid for pid in claude if procs[pid].get("ppid") not in claude)
+    return [{"pid": pid, "cwd": short(procs[pid].get("cwd") or ""), "app": app_of(pid)} for pid in tops]
+
+
+def _linux_procs():
+    """The processes of /proc that this user can see: {pid: {ppid, exe, args, cwd, name}}."""
+    procs = {}
+    for entry in os.listdir("/proc"):
+        if not entry.isdigit():
+            continue
+        pid, base = int(entry), f"/proc/{entry}"
+        try:
+            with open(f"{base}/stat", encoding="utf-8", errors="replace") as f:
+                stat_line = f.read()
+            # comm is in parentheses and may hold spaces or ")": the fields after the last ")" are safe
+            name = stat_line[stat_line.index("(") + 1:stat_line.rindex(")")]
+            ppid = int(stat_line[stat_line.rindex(")") + 2:].split()[1])
+        except (OSError, ValueError, IndexError):
+            continue
+        p = {"ppid": ppid, "name": name, "exe": "", "args": "", "cwd": ""}
+        with contextlib.suppress(OSError):
+            p["exe"] = os.readlink(f"{base}/exe")
+        with contextlib.suppress(OSError):
+            with open(f"{base}/cmdline", "rb") as f:
+                p["args"] = f.read().replace(b"\0", b" ").decode("utf-8", errors="replace").strip()
+        with contextlib.suppress(OSError):
+            p["cwd"] = os.readlink(f"{base}/cwd")
+        procs[pid] = p
+    return procs
+
+
+def _windows_procs():
+    """Every process with its parent and program name, from one Toolhelp snapshot: {pid: {ppid, exe, args,
+    cwd, name}}. Only claude.exe, node.exe and bun.exe also get their full path and command line (the
+    others are needed only for their names). No folder: Windows does not tell the folder of another
+    process. ctypes only, no PowerShell: `status` runs this on every refresh."""
+    import ctypes
+    from ctypes import wintypes
+
+    class Entry(ctypes.Structure):  # PROCESSENTRY32W
+        _fields_ = [("dwSize", wintypes.DWORD), ("cntUsage", wintypes.DWORD), ("th32ProcessID", wintypes.DWORD),
+                    ("th32DefaultHeapID", ctypes.c_size_t), ("th32ModuleID", wintypes.DWORD),
+                    ("cntThreads", wintypes.DWORD), ("th32ParentProcessID", wintypes.DWORD),
+                    ("pcPriClassBase", wintypes.LONG), ("dwFlags", wintypes.DWORD),
+                    ("szExeFile", wintypes.WCHAR * 260)]
+
+    class UnicodeString(ctypes.Structure):  # UNICODE_STRING
+        _fields_ = [("Length", wintypes.USHORT), ("MaximumLength", wintypes.USHORT), ("Buffer", ctypes.c_void_p)]
+
+    k = ctypes.WinDLL("kernel32", use_last_error=True)
+    nt = ctypes.WinDLL("ntdll")
+    k.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+    k.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+    k.Process32FirstW.argtypes = k.Process32NextW.argtypes = [wintypes.HANDLE, ctypes.POINTER(Entry)]
+    k.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    k.OpenProcess.restype = wintypes.HANDLE
+    k.QueryFullProcessImageNameW.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR,
+                                             ctypes.POINTER(wintypes.DWORD)]
+    k.CloseHandle.argtypes = [wintypes.HANDLE]
+    nt.NtQueryInformationProcess.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.ULONG,
+                                             ctypes.POINTER(wintypes.ULONG)]
+    nt.NtQueryInformationProcess.restype = ctypes.c_long
+
+    def details(pid):
+        h = k.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not h:
+            return "", ""
+        try:
+            buf, size = ctypes.create_unicode_buffer(32768), wintypes.DWORD(32768)
+            exe = buf.value if k.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(size)) else ""
+            args, need = "", wintypes.ULONG(0)
+            raw = ctypes.create_string_buffer(65536)
+            # ProcessCommandLineInformation (60), Windows 8.1 and later
+            if nt.NtQueryInformationProcess(h, 60, raw, len(raw), ctypes.byref(need)) == 0:
+                us = UnicodeString.from_buffer(raw)
+                if us.Buffer and us.Length:
+                    args = ctypes.wstring_at(us.Buffer, us.Length // 2)
+            return exe, args
+        finally:
+            k.CloseHandle(h)
+
+    snap = k.CreateToolhelp32Snapshot(0x2, 0)  # TH32CS_SNAPPROCESS
+    if snap is None or snap == ctypes.c_void_p(-1).value:
+        raise Fail("Cannot list the running programs. Nothing was changed.")
+    procs = {}
+    try:
+        entry = Entry()
+        entry.dwSize = ctypes.sizeof(Entry)
+        more = k.Process32FirstW(snap, ctypes.byref(entry))
+        while more:
+            name = entry.szExeFile
+            p = {"ppid": entry.th32ParentProcessID, "name": name, "exe": "", "args": "", "cwd": ""}
+            if name.lower() in ("claude.exe", "node.exe", "bun.exe"):
+                p["exe"], p["args"] = details(entry.th32ProcessID)
+            procs[entry.th32ProcessID] = p
+            more = k.Process32NextW(snap, ctypes.byref(entry))
+    finally:
+        k.CloseHandle(snap)
+    return procs
+
+
 def cli_running():
     """True while claude runs in a terminal. The copies of Claude Code inside the desktop app do not count."""
     return bool(cli_sessions())
@@ -1323,7 +1636,9 @@ def cli_running():
 def cli_quit_sessions(wait=5.0):
     """Ask every claude session in a terminal to quit (SIGTERM, never SIGKILL) and wait up to `wait` seconds.
     A session keeps its conversation: `claude --continue` in its folder opens it again. Work in progress in
-    it stops. Test mode: sessions with "stuck": true do not quit."""
+    it stops. Windows has no SIGTERM for a program in a console: there os.kill ends the process
+    (TerminateProcess); claude has written the conversation as it went, so --continue still works.
+    Test mode: sessions with "stuck": true do not quit."""
     sessions = cli_sessions()
     if TEST:
         stuck = [s for s in sessions if s.get("stuck")]
@@ -1334,11 +1649,14 @@ def cli_quit_sessions(wait=5.0):
             os.remove(path)
         quit_ = [s for s in sessions if not s.get("stuck")]
     else:
+        # Never the claude that runs this engine (an agent in a terminal claude): it stays, is reported as
+        # still running, and so the CLI switch is still refused.
+        mine = _ancestor_pids()
         for s in sessions:
-            try:
+            if s["pid"] in mine:
+                continue
+            with contextlib.suppress(OSError):  # gone already (Windows: OSError, not ProcessLookupError)
                 os.kill(s["pid"], 15)
-            except ProcessLookupError:
-                pass
         end = time.time() + wait
         alive = sessions
         while alive and time.time() < end:
@@ -1349,7 +1667,42 @@ def cli_quit_sessions(wait=5.0):
     return {"ok": not stuck, "quit": quit_, "stillRunning": stuck}
 
 
+def _ancestor_pids():
+    """This process and the processes it was started by."""
+    if IS_WIN:
+        parents = {pid: p.get("ppid") for pid, p in _windows_procs().items()}
+    elif IS_LINUX:
+        parents = {pid: p.get("ppid") for pid, p in _linux_procs().items()}
+    else:
+        parents = {}
+        for line in subprocess.run(["ps", "-axo", "pid=,ppid="], capture_output=True, text=True).stdout.splitlines():
+            parts = line.split()
+            if len(parts) == 2 and parts[0].isdigit() and parts[1].isdigit():
+                parents[int(parts[0])] = int(parts[1])
+    out, pid = set(), os.getpid()
+    while pid and pid not in out:
+        out.add(pid)
+        pid = parents.get(pid)
+    return out
+
+
 def pid_alive(pid):
+    if IS_WIN:  # os.kill(pid, 0) on Windows sends CTRL_C_EVENT: never use it to test a process
+        import ctypes
+        from ctypes import wintypes
+        k = ctypes.WinDLL("kernel32", use_last_error=True)
+        k.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        k.OpenProcess.restype = wintypes.HANDLE
+        k.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+        k.CloseHandle.argtypes = [wintypes.HANDLE]
+        h = k.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not h:
+            return ctypes.get_last_error() == 5  # access denied: it exists
+        try:
+            code = wintypes.DWORD()
+            return bool(k.GetExitCodeProcess(h, ctypes.byref(code))) and code.value == 259  # STILL_ACTIVE
+        finally:
+            k.CloseHandle(h)
     try:
         os.kill(pid, 0)
         return True
@@ -1364,7 +1717,7 @@ def cli_logins():
 
 
 def cli_saved(acc):
-    raw = kc_get(CLI_SAVED_SERVICE, acc)
+    raw = saved_get(acc)
     with contextlib.suppress(ValueError, TypeError):
         blob = json.loads(raw)
         if isinstance(blob, dict) and isinstance(blob.get("claudeAiOauth"), dict):
@@ -1382,7 +1735,7 @@ def cli_save_live(mode):
         return ""
     old = cli_saved(acc)
     if not old or old.get("claudeAiOauth") != oauth:
-        kc_set(CLI_SAVED_SERVICE, acc, json.dumps({"claudeAiOauth": oauth, "oauthAccount": cli_config()["oauthAccount"]}))
+        saved_set(acc, json.dumps({"claudeAiOauth": oauth, "oauthAccount": cli_config()["oauthAccount"]}))
         meta = cli_logins()
         meta[acc] = {"savedAt": time.time(), "mode": mode}
         write_json(CLI_LOGINS, meta)
@@ -1398,20 +1751,22 @@ def cli_write_config(oauth_account):
     else:
         cfg["oauthAccount"] = oauth_account
     mode = os.stat(CLI_JSON).st_mode & 0o777 if os.path.exists(CLI_JSON) else 0o600
-    write_json(CLI_JSON, cfg)
-    os.chmod(CLI_JSON, mode)
+    # Mode 600 from the first byte (the file can hold MCP server secrets), then the mode it had.
+    write_private(CLI_JSON, json.dumps(cfg, indent=2))
+    if not IS_WIN:
+        os.chmod(CLI_JSON, mode)
 
 
 def cli_apply(acc):
     """Make the claude CLI use the saved login of `acc`: the tokens first, then the account.
-    Other keys of the Keychain item (MCP logins) stay."""
+    Other keys of the tokens (MCP logins) stay."""
     blob = cli_saved(acc)
     if not blob:
         raise Fail(f"The saved CLI login of {acc[:8]} is gone.")
     creds = cli_live_creds()
     creds["claudeAiOauth"] = blob["claudeAiOauth"]
-    kc_set(CLI_SERVICE, cli_user(), json.dumps(creds))
-    checkpoint("cli-keychain")
+    cli_live_write(json.dumps(creds))
+    checkpoint("cli-keychain")  # the name stays: journals of older versions use it
     cli_write_config(blob["oauthAccount"])
     checkpoint("cli-config")
 
@@ -1437,7 +1792,8 @@ def cli_switch(target, force=False, resolved=False):
     if cli_current() == target and cli_live_creds().get("claudeAiOauth"):
         return {"ok": True, "account": target, "unchanged": True}
     with lock():
-        cli_config_to_change()  # stop before the first change when the file cannot be read
+        cli_config_to_change()  # stop before the journal when the file cannot be read,
+        cli_live_creds()        # or the tokens in use cannot be read
         log(f"cli switch to {target}{' (forced while claude runs)' if why else ''}")
         checkpoint("cli-started", op="cli-switch", target=target, source=cli_current())
         cli_save_live("switch")
@@ -1448,7 +1804,7 @@ def cli_switch(target, force=False, resolved=False):
     return {"ok": True, "account": target}
 
 
-CLI_ADD_WARNING = ("The claude CLI is signed out on this Mac only. Run claude and sign in with the other "
+CLI_ADD_WARNING = ("The claude CLI is signed out on this computer only. Run claude and sign in with the other "
                    "account (/login). The app saves that login within 5 minutes. Do not use /logout: it ends "
                    "the login on the server, and its saved copy stops working too.")
 
@@ -1463,9 +1819,9 @@ def cli_add(force=False):
         creds = cli_live_creds()
         if "claudeAiOauth" in creds:
             creds.pop("claudeAiOauth")
-            kc_set(CLI_SERVICE, cli_user(), json.dumps(creds))
+            cli_live_write(json.dumps(creds))
         cli_write_config(None)
-    log(f"cli add (saved {saved or '-'}, CLI signed out on this Mac)")
+    log(f"cli add (saved {saved or '-'}, CLI signed out on this computer)")
     return {"ok": True, "saved": saved, "message": CLI_ADD_WARNING}
 
 
@@ -1483,7 +1839,7 @@ def cli_forget(acc):
     """Delete the saved CLI login of `acc` (a full account ID). Its live login, if in use, stays."""
     if not CLI_SUPPORTED:
         return {"ok": True}
-    kc_delete(CLI_SAVED_SERVICE, acc)
+    saved_delete(acc)
     meta = cli_logins()
     if meta.pop(acc, None) is not None:
         write_json(CLI_LOGINS, meta)
@@ -2288,6 +2644,7 @@ def status():
             # A journal while the lock is held is a switch in progress, not one to repair.
             "switchRunning": running, "pendingRecovery": pending() is not None and not running,
             "cliCurrent": cli_cur, "cliRunning": cli_running(),
+            "cliSupported": CLI_SUPPORTED, "cliStore": CLI_STORE if CLI_SUPPORTED else "",
             "settings": {k: val for k, val in s.items() if k not in ("labels", "importedV1Labels", VERSIONS_KEY, "owned")},
             "accounts": accounts, "paused": paused_sessions()}
 
@@ -2732,7 +3089,7 @@ def tick():
                     acc = cli_save_live("auto")
                     if acc and cli_logins().get(acc) != before.get(acc):
                         done.append("cli-login")
-                except Fail as e:  # the Keychain is locked or the item is odd: try next time
+                except Fail as e:  # the Keychain is locked, a file cannot be read or is odd: try next time
                     log(f"tick: CLI login not saved: {e}")
             today = os.path.join(BACKUPS, f"{datetime.date.today():%Y-%m-%d}")
             if s["dailyBackup"] and not os.path.isdir(today) and os.path.isdir(SESS):

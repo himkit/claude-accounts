@@ -48,9 +48,21 @@ uninstall), plus the existing update test seams. `status` returns
   Windows `taskkill /PID` for the desktop processes only (WM_CLOSE), wait, then `taskkill /F /PID`.
   A `claude.exe` in a folder that is neither the desktop app nor a known CLI install stops the
   command before any change, with its path in the message.
-- **CLI logins:** `cli ...`, `switch --cli` and the CLI fields of `status` work only on macOS
-  (Keychain). Elsewhere `CLI_SUPPORTED` is false: `cli` commands fail with a clear message, and
-  `status` returns `cliCurrent: ""` and `cliRunning: false`.
+- **CLI logins:** `cli ...`, `switch --cli` and the CLI fields of `status` work on every platform.
+  `status` also returns `cliSupported` and `cliStore` (`keychain`, `file` or `dpapi`).
+
+  | | macOS | Linux | Windows |
+  |---|---|---|---|
+  | Tokens of the CLI in use | Keychain item `Claude Code-credentials` | `~/.claude/.credentials.json` | `%USERPROFILE%\.claude\.credentials.json` |
+  | Saved CLI logins | Keychain items `Claude Accounts CLI` | `BASE/cli-logins/<account>.json`, folder 700, file 600 | `BASE\cli-logins\<account>.dpapi`, DPAPI for this user |
+  | claude sessions (`cli sessions`) | `ps` + `lsof` | `/proc` (exe, cmdline, cwd, parents) | Toolhelp snapshot + `NtQueryInformationProcess` command line; no folder |
+  | `cli quit-sessions` | SIGTERM | SIGTERM | TerminateProcess (no SIGTERM for console programs) |
+
+  Every secret file is written by `write_private`: a temporary file created with mode 600, fsync,
+  then a rename, so no other user can read it at any time and a crash leaves the old or the new
+  file. An account ID that is not a plain UUID gets a hash as its file name. The matching rules
+  for sessions are one pure function, `cli_sessions_from`, tested with Linux and Windows process
+  tables on every platform. `CLI_SUPPORTED` stays as a switch (tests set it to false).
 - **Open:** `claude://` URL scheme everywhere: macOS `open`, Linux `xdg-open`, Windows
   `os.startfile`. On POSIX the launcher is spawned with `stdin/stdout/stderr=DEVNULL`,
   `start_new_session=True`, `close_fds=True` and without waiting, so the launched Claude

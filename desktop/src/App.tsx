@@ -2,6 +2,8 @@ import { useAppStore } from "~/store";
 import { useUiStore } from "~/store/ui";
 import {
   addAccountConfirm,
+  cliAddConfirm,
+  cliForgetConfirm,
   forgetConfirm,
   installUpdateConfirm,
   removeConfirmation,
@@ -13,9 +15,12 @@ import {
   uninstallConfirm,
 } from "~/core/copy";
 import { ConfirmDialog, PromptDialog } from "~/components/Dialog";
+import { cliSupported, sessionLine } from "~/core/logic";
 import { MainView } from "./views/MainView";
 import { SettingsView } from "./views/SettingsView";
 import { WelcomeView } from "./views/WelcomeView";
+// PROTOTYPE (throwaway): redesign variants, dev + browser only. Remove with desktop/src/prototype/.
+import { PrototypeMain, prototypeEnabled } from "./prototype/redesign";
 
 /** All modal dialogs, driven by store state. Only one shows at a time. */
 function Dialogs() {
@@ -27,12 +32,25 @@ function Dialogs() {
 
   if (s.pendingSwitch) {
     const a = s.pendingSwitch;
-    const t = switchConfirm(a);
+    const sessions = s.pendingTarget === "desktop" ? [] : s.pendingSessions;
+    const t = switchConfirm(a, s.pendingTarget, sessions);
     return (
       <ConfirmDialog
         title={t.title}
         text={t.text}
+        detail={
+          sessions.length > 0 ? (
+            <ul className="space-y-0.5 rounded-md border border-line bg-surface px-2.5 py-1.5 font-mono text-[11px] text-ink">
+              {sessions.map((x) => (
+                <li key={x.pid} className="truncate" title={sessionLine(x)}>
+                  {sessionLine(x)}
+                </li>
+              ))}
+            </ul>
+          ) : undefined
+        }
         ok={t.ok}
+        destructive={sessions.length > 0}
         busy={busy}
         onCancel={() => s.cancelSwitch()}
         onOk={() => void s.confirmSwitch()}
@@ -108,12 +126,43 @@ function Dialogs() {
       <ConfirmDialog
         title={addAccountConfirm.title}
         text={addAccountConfirm.text}
+        detail={
+          s.status && cliSupported(s.status) ? (
+            <p>
+              To switch the claude CLI in your terminals too, each account also needs one sign-in there.{" "}
+              <button
+                type="button"
+                onClick={() => ui.openDialog({ kind: "addCli" })}
+                className="text-accent-ink underline underline-offset-2 hover:opacity-80"
+              >
+                Add a CLI login instead…
+              </button>
+            </p>
+          ) : undefined
+        }
         ok={addAccountConfirm.ok}
         busy={busy}
         onCancel={close}
         onOk={() => {
           close();
           void s.addAccount();
+        }}
+      />
+    );
+  }
+
+  if (d.kind === "addCli") {
+    const t = cliAddConfirm(s.status?.cliStore);
+    return (
+      <ConfirmDialog
+        title={t.title}
+        text={t.text}
+        ok={t.ok}
+        busy={busy}
+        onCancel={close}
+        onOk={() => {
+          close();
+          void s.cliAdd();
         }}
       />
     );
@@ -176,6 +225,24 @@ function Dialogs() {
     );
   }
 
+  if (d.kind === "cliForget") {
+    const t = cliForgetConfirm(a, s.status?.cliStore);
+    return (
+      <ConfirmDialog
+        title={t.title}
+        text={t.text}
+        ok={t.ok}
+        destructive
+        busy={busy}
+        onCancel={close}
+        onOk={() => {
+          close();
+          void s.cliForget(a);
+        }}
+      />
+    );
+  }
+
   if (d.kind === "forget") {
     const t = forgetConfirm(a);
     return (
@@ -222,6 +289,8 @@ export default function App() {
         <WelcomeView onDone={() => {}} />
       ) : ui.view === "settings" ? (
         <SettingsView />
+      ) : prototypeEnabled ? (
+        <PrototypeMain />
       ) : (
         <MainView />
       )}

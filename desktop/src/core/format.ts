@@ -112,6 +112,12 @@ export function loginText(a: Account, now: number = Date.now() / 1000): string {
   return `Login saved ${relative(a.savedAt, now)}${a.savedMode === "auto" ? " (auto)" : ""}`;
 }
 
+/** "CLI login saved 5 min. ago" or "No CLI login" (Model.swift cliLoginText). */
+export function cliLoginText(a: Account, now: number = Date.now() / 1000): string {
+  if (!a.cli?.saved) return "No CLI login";
+  return `CLI login saved ${relative(a.cli.savedAt, now)}` + (a.cli.current ? " · in use" : "");
+}
+
 /**
  * "55 min. ago", like RelativeDateTimeFormatter with .short. A time a little ahead of the clock
  * (a file written this second) counts as 1 second ago, so the text never reads "in 0 seconds".

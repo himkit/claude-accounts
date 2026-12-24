@@ -30,7 +30,7 @@ export function BannerView({
       className="flex items-start gap-2 rounded-lg border border-line bg-surface px-3 py-2"
     >
       <Icon size={16} className="mt-[1px] shrink-0" style={{ color: fg[banner.kind] }} />
-      <p className="min-w-0 flex-1 text-[12px] leading-snug text-ink">{banner.text}</p>
+      <p className="min-w-0 flex-1 whitespace-pre-line text-[12px] leading-snug text-ink">{banner.text}</p>
       {onDismiss && (
         <button
           type="button"

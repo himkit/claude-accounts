@@ -10,13 +10,14 @@ import {
   RotateCw,
   Settings,
   Star,
+  SquareTerminal,
   UserPlus,
   X,
 } from "lucide-react";
 import { useAppStore } from "~/store";
 import { useUiStore } from "~/store/ui";
 import { guardBanner } from "~/core/copy";
-import { canSwitchElsewhere } from "~/core/logic";
+import { canSwitchElsewhere, cliCurrent, cliDiffers, cliSaved, cliSupported, SWITCH_TARGET_TEXT } from "~/core/logic";
 import {
   detailsLine,
   lastUsedLine,
@@ -56,6 +57,14 @@ function AccountRow({ a, disabled }: { a: Account; disabled: boolean }) {
   const emphasized = s.emphasizedSwitchId === a.id;
   const pinned = s.isPinned(a);
   const items = accountMenuItems(a, s, ui.openDialog);
+  const cli = s.status !== null && cliSupported(s.status);
+  const choices = s.switchChoices(a);
+  const primary = choices.primary;
+  // The second line of the Switch button says what a click changes, once the CLI is in play for this account.
+  const detail = cli && primary && (cliSaved(a) || primary !== "desktop") ? SWITCH_TARGET_TEXT[primary].detail : null;
+  const switchClass = emphasized
+    ? "rounded-md px-2.5 py-1 text-[12px] font-medium text-white disabled:opacity-60"
+    : "rounded-md border border-tonal-border bg-tonal px-2.5 py-1 text-[12px] font-medium text-accent-ink disabled:opacity-45";
 
   return (
     <article
@@ -79,6 +88,15 @@ function AccountRow({ a, disabled }: { a: Account; disabled: boolean }) {
           {a.savedLogin && (
             <span title="Saved login" aria-label="Saved login" className="shrink-0 text-faint">
               <KeyRound size={13} />
+            </span>
+          )}
+          {cli && cliCurrent(a) && (
+            <span
+              title="The claude CLI in your terminals uses this account"
+              aria-label="Used by the CLI"
+              className="flex shrink-0 items-center gap-0.5 rounded-full border border-line px-1.5 py-px text-[10px] font-semibold text-secondary"
+            >
+              <SquareTerminal size={11} aria-hidden /> CLI
             </span>
           )}
           {pinned && (
@@ -113,9 +131,35 @@ function AccountRow({ a, disabled }: { a: Account; disabled: boolean }) {
       </div>
       <div className="flex shrink-0 flex-col items-end gap-1.5">
         {a.current ? (
-          <span className="rounded-md border border-tonal-border bg-tonal px-2.5 py-1 text-[12px] font-medium text-accent-ink">
-            Current
-          </span>
+          <>
+            <span className="rounded-md border border-tonal-border bg-tonal px-2.5 py-1 text-[12px] font-medium text-accent-ink">
+              Current
+            </span>
+            {primary === "cli" && (
+              <button
+                data-primary
+                type="button"
+                disabled={disabled}
+                title={SWITCH_TARGET_TEXT.cli.help}
+                onClick={() => void s.requestSwitch(a, "cli")}
+                className="rounded-md border border-line bg-surface px-2.5 py-1 text-[12px] text-ink hover:bg-wash disabled:opacity-45"
+              >
+                Switch CLI
+              </button>
+            )}
+          </>
+        ) : primary === "cli" && needSignin ? (
+          <button
+            data-primary
+            type="button"
+            disabled={disabled}
+            title={SWITCH_TARGET_TEXT.cli.help}
+            onClick={() => void s.requestSwitch(a, "cli")}
+            className={switchClass}
+            style={emphasized ? { background: "var(--accent)" } : undefined}
+          >
+            Switch CLI
+          </button>
         ) : needSignin ? (
           <button
             data-primary
@@ -131,21 +175,27 @@ function AccountRow({ a, disabled }: { a: Account; disabled: boolean }) {
             data-primary
             type="button"
             disabled={disabled}
-            onClick={() => s.requestSwitch(a)}
-            className={
-              emphasized
-                ? "rounded-md px-2.5 py-1 text-[12px] font-medium text-white disabled:opacity-60"
-                : "rounded-md border border-tonal-border bg-tonal px-2.5 py-1 text-[12px] font-medium text-accent-ink disabled:opacity-45"
-            }
+            title={primary ? SWITCH_TARGET_TEXT[primary].help : undefined}
+            onClick={() => void s.requestSwitch(a)}
+            className={switchClass + (detail ? " flex flex-col items-center leading-tight" : "")}
             style={emphasized ? { background: "var(--accent)" } : undefined}
           >
             Switch
+            {detail && <span className="text-[10px] font-normal opacity-80">{detail}</span>}
           </button>
         )}
         <RowMenu label={`Actions for ${panelTitle(a)}`} items={items} disabled={disabled} />
       </div>
     </article>
   );
+}
+
+/** The CLI part of the status line: which account the claude CLI uses, when it is not the desktop's. */
+function cliLine(st: NonNullable<ReturnType<typeof useAppStore>["status"]>): string {
+  if (!st.cliCurrent) return "CLI signed out";
+  if (!cliDiffers(st)) return "CLI on the same account";
+  const c = st.accounts.find((x) => x.id === st.cliCurrent);
+  return `CLI: ${c ? panelTitle(c) : st.cliCurrent.slice(0, 8)}` + (st.cliRunning ? " (running)" : "");
 }
 
 function PausedRow({ p, disabled }: { p: PausedSession; disabled: boolean }) {
@@ -196,6 +246,7 @@ export function MainView() {
     : [
         s.busy ?? (st.pendingRecovery ? "Repairing…" : st.claudeRunning ? "Claude running" : "Claude is not running"),
         st.signedIn ? "signed in" : "not signed in",
+        ...(cliSupported(st) && s.busy == null ? [cliLine(st)] : []),
       ].join(" · ");
 
   return (

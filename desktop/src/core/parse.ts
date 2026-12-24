@@ -6,6 +6,9 @@ import type {
   Account,
   AccountDetails,
   BackupInfo,
+  CliLogin,
+  CliQuitResult,
+  CliSession,
   EngineSettings,
   LimitHit,
   LiveLimit,
@@ -130,7 +133,32 @@ function parseAccount(v: unknown, index: number): Account {
     switchedAt: optNumber(v.switchedAt),
     details: parseDetails(v.details),
     limit: parseLimit(v.limit),
+    ...(isRecord(v.cli) ? { cli: parseCliLogin(v.cli) } : {}),
   };
+}
+
+function parseCliLogin(v: Record<string, unknown>): CliLogin {
+  return { saved: boolOr(v.saved, false), savedAt: numOr(v.savedAt, 0), current: boolOr(v.current, false) };
+}
+
+function parseCliSession(v: unknown): CliSession | null {
+  if (!isRecord(v)) return null;
+  return { pid: numOr(v.pid, 0), cwd: stringOr(v.cwd, ""), app: stringOr(v.app, "") };
+}
+
+function cliSessionList(v: unknown): CliSession[] {
+  return Array.isArray(v) ? v.map(parseCliSession).filter((x): x is CliSession => x !== null) : [];
+}
+
+/** Output of `claude-switch cli sessions`. */
+export function parseCliSessions(input: unknown): CliSession[] {
+  return cliSessionList(asInput(input, "cli sessions").sessions);
+}
+
+/** Output of `claude-switch cli quit-sessions`. */
+export function parseCliQuit(input: unknown): CliQuitResult {
+  const o = asInput(input, "cli quit-sessions");
+  return { ok: reqBool(o, "ok", "cli quit-sessions"), quit: cliSessionList(o.quit), stillRunning: cliSessionList(o.stillRunning) };
 }
 
 function parseSettings(v: unknown): EngineSettings {
@@ -146,6 +174,7 @@ function parseSettings(v: unknown): EngineSettings {
     order: stringsOr(o.order),
     pinned: stringsOr(o.pinned),
     liveUsage: typeof o.liveUsage === "boolean" ? o.liveUsage : null,
+    ...(typeof o.cliOnSwitch === "boolean" ? { cliOnSwitch: o.cliOnSwitch } : {}),
   };
 }
 
@@ -195,6 +224,10 @@ export function parseStatus(input: unknown): Status {
   if (typeof o.switchRunning === "boolean") status.switchRunning = o.switchRunning;
   const paths = parsePaths(o.paths);
   if (paths) status.paths = paths;
+  if (typeof o.cliCurrent === "string") status.cliCurrent = o.cliCurrent;
+  if (typeof o.cliRunning === "boolean") status.cliRunning = o.cliRunning;
+  if (typeof o.cliSupported === "boolean") status.cliSupported = o.cliSupported;
+  if (typeof o.cliStore === "string") status.cliStore = o.cliStore;
   return status;
 }
 

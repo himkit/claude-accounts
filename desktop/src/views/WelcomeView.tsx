@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { ArrowLeftRight, KeyRound, Pause, Save, Star, UserPlus, Users } from "lucide-react";
 import { useAppStore } from "~/store";
+import { cliSupported } from "~/core/logic";
 import { useUiStore } from "~/store/ui";
 import { accountTitle } from "~/core/format";
 import { Avatar } from "~/components/Avatar";
@@ -56,7 +57,9 @@ export function WelcomeView({ onDone }: { onDone: () => void }) {
                 <Point icon={Save} text="Daily backups, and a restore that can be undone." />
               </div>
               <p className="text-[12px] text-faint">
-                The Terminal `claude` CLI is not changed. It keeps its own login.
+                {st && cliSupported(st)
+                  ? "The `claude` CLI in your terminals has its own login. To switch it too, add a CLI login later (optional): Settings → Accounts → Add CLI login."
+                  : "The Terminal `claude` CLI is not changed. It keeps its own login."}
               </p>
             </div>
           )}
