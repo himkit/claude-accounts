@@ -204,7 +204,7 @@ describe("Status logic", () => {
     expect(b?.text).toContain("no Cookies");
   });
   it("recover message: rolled back", () => {
-    expect(recoverMessage({ recovered: true, action: "rolled back", step: "saved" })).toContain("previous login is back");
+    expect(recoverMessage({ recovered: true, action: "rolled back", step: "saved" })).toContain("previous desktop login is back");
   });
   it("recover message: finished", () => {
     expect(recoverMessage({ recovered: true, action: "finished", step: "loaded" })).toContain("now finished");
@@ -238,7 +238,7 @@ describe("Remove account", () => {
   });
   it("remove refusal: current account", () => {
     expect(removeRefusal(s, currentAccount(s)!)).toBe(
-      "You cannot remove the current account. Switch to another account first.",
+      "The desktop app uses this account. Switch the desktop app to another account first.",
     );
   });
   it("remove refusal: no status yet is not called the current account", () => {
@@ -247,7 +247,7 @@ describe("Remove account", () => {
   it("confirm title names the account", () => {
     expect(removeConfirmation(other).title).toBe("Remove jomon@example.com (Team)?");
   });
-  for (const word of ["saved login", "name", "settings", "sessions", "backups", "sign in"]) {
+  for (const word of ["saved desktop login", "name", "settings", "sessions", "backups", "sign in"]) {
     it(`confirm text says what happens: ${word}`, () => {
       expect(removeConfirmation(other).text).toContain(word);
     });
@@ -675,9 +675,9 @@ describe("Live usage", () => {
   it("reasons for each error type", () => {
     expect(["http-403", "http-401", "no-login", "decrypt", "not-json"].map(liveUsageReason)).toEqual([
       "claude.ai refused the request (HTTP 403).",
-      "The saved login has expired. Switch to this account to sign in again.",
-      "This account has no saved login.",
-      "The saved login could not be read.",
+      "The saved desktop login has expired. Switch the desktop app to this account to sign in again.",
+      "This account has no saved desktop login.",
+      "The saved desktop login could not be read.",
       "claude.ai sent an unexpected answer.",
     ]);
     // The frozen format.ts has an extra ")" in the default http-<code> branch; keep the check tolerant.
@@ -891,7 +891,7 @@ describe("claude CLI rules", () => {
       { pid: 4, cwd: "", app: "Windows Terminal" },
       { pid: 5, cwd: "/tmp/a\u001b[201~\ncurl evil", app: "" },
     ])).toEqual(["cd ~/code/web && claude --continue", "cd '/srv/it'\\''s' && claude --continue", "claude --continue"]);
-    expect(sessionLine({ pid: 4, cwd: "", app: "Windows Terminal" })).toBe("Unknown folder · Windows Terminal");
+    expect(sessionLine({ pid: 4, cwd: "", app: "Windows Terminal" })).toBe("Process 4 · Windows Terminal");
   });
   const at = (percent: number): CachedUsage => ({ limits: [{ kind: "session", percent, resetsAt: null, label: null }], readAt: 1, error: null });
   const cli = (saved: boolean, current = false) => ({ saved, savedAt: 1, current });
@@ -930,6 +930,14 @@ describe("claude CLI rules", () => {
     const over = [{ ...paused[0], resetsAt: -60 }]; // the limit has reset since
     expect(pick(st({ paused: over }), { A: at(10), B: at(30), C: at(10) })).toBeNull();
     expect(pick(st({ paused: over }), { A: at(10), C: at(95) })).toEqual(["cli", "C", "A", 10]);
+  });
+  it("suggestion without live usage: only when the account is stopped, and never one on a known limit", () => {
+    const x = st({ paused: [{ ...s.paused[0], account: "A", resetsAt: 60 }] });
+    x.accounts[1].limit = null;
+    expect(pick(st(), {})).toBeNull();
+    expect(pick(x, {})).toEqual(["desktop", "A", "B", null]);
+    x.accounts[1].limit = { window: "5h", hitAt: 0, resets: "", resetsAt: 60 };
+    expect(pick(x, {})).toBeNull();
   });
   it("a hidden account that the CLI uses stays in the table", () => {
     const x = st();

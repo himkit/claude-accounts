@@ -25,7 +25,7 @@ export function accountMenuItems(a: Account, s: AppStore, openDialog: (d: Dialog
     {
       label: "Forget desktop login…",
       disabled: !a.savedLogin,
-      disabledReason: "This account has no saved login.",
+      disabledReason: "This account has no saved desktop login.",
       onSelect: () => openDialog({ kind: "forget", id: a.id }),
     },
     ...(cli

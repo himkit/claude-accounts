@@ -17,6 +17,7 @@ import { Avatar } from "~/components/Avatar";
 import { RowMenu } from "~/components/RowMenu";
 import { accountMenuItems } from "~/components/accountMenu";
 import { UsageCell } from "~/components/UsageBars";
+import { Button } from "~/components/ui";
 
 function MiniSwitch({
   label,
@@ -69,23 +70,19 @@ export function AccountsTab() {
   const footer = (
     <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
       <div className="flex flex-wrap items-center gap-2">
-      <button
-        type="button"
+      <Button
         disabled={busy}
         onClick={() => void s.openSignIn("desktop")}
-        className="ds-btn"
       >
         <UserPlus size={14} /> Add account…
-      </button>
+      </Button>
       {cli && (
-        <button
-          type="button"
+        <Button
           disabled={busy}
           onClick={() => void s.openSignIn("cli")}
-          className="ds-btn"
         >
           <SquareTerminal size={14} /> Add CLI login…
-        </button>
+        </Button>
       )}
       </div>
       <p className="text-[12px] text-secondary">

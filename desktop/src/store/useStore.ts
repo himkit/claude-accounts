@@ -496,7 +496,7 @@ export function createAppStore(deps: AppStoreDeps): StateCreator<AppStore, [], [
           const s = get().status;
           const next = s ? nextAccount(s, get().showHidden) : null;
           if (!next) {
-            notifier.say("No other account", "Save the login of another account first. Then the shortcut can switch to it.");
+            notifier.say("No other account", "Save the desktop login of another account first. Then the shortcut can switch the desktop app to it.");
             return;
           }
           try {

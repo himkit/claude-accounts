@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState } from "react";
+import { Button } from "~/components/ui";
 
 /**
  * One modal dialog: title, body text (string with \n\n paragraphs, or nodes),
@@ -40,7 +41,7 @@ export function ConfirmDialog({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-scrim p-4"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onCancel();
       }}
@@ -64,23 +65,19 @@ export function ConfirmDialog({
           {detail}
         </div>
         <div className="mt-5 flex justify-end gap-2">
-          <button
+          <Button
             ref={cancelRef}
-            type="button"
             onClick={onCancel}
-            className="ds-btn"
           >
             Cancel
-          </button>
-          <button
-            type="button"
+          </Button>
+          <Button
             disabled={busy}
             onClick={onOk}
-            className="ds-btn"
-            data-kind={destructive ? "danger" : "primary"}
+            kind={destructive ? "danger" : "primary"}
           >
             {ok}
-          </button>
+          </Button>
         </div>
       </div>
     </div>
@@ -123,7 +120,7 @@ export function PromptDialog({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-scrim p-4"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onCancel();
       }}
@@ -155,20 +152,17 @@ export function PromptDialog({
             className="w-full rounded-md border border-line bg-surface px-2.5 py-1.5 text-[13px] text-ink placeholder:text-faint"
           />
           <div className="mt-5 flex justify-end gap-2">
-            <button
-              type="button"
+            <Button
               onClick={onCancel}
-              className="ds-btn"
             >
               Cancel
-            </button>
-            <button
+            </Button>
+            <Button
               type="submit"
-              className="ds-btn"
-              data-kind="primary"
+              kind="primary"
             >
               {ok}
-            </button>
+            </Button>
           </div>
         </form>
       </div>

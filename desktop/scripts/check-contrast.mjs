@@ -12,7 +12,7 @@ import { fileURLToPath } from "node:url";
 const css = readFileSync(
   join(dirname(fileURLToPath(import.meta.url)), "..", "src", "styles", "tokens.css"),
   "utf8",
-);
+).replace(/\/\*[\s\S]*?\*\//g, ""); // a comma in a comment would split the selector after it
 
 function lum(hex) {
   const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255);
@@ -126,7 +126,7 @@ const PAIRS = [
   [["--accent"], ["--surface"], 3, "accent/surface (focus ring, icons)"],
 ];
 
-const WHITE = "#ffffff";
+const WHITE = "#ffffff"; // --on-fill, and the knob of a toggle
 let failures = 0;
 const combos = [];
 for (const theme of ["light", "dark"]) {
@@ -165,8 +165,9 @@ for (const [theme, pal] of combos) {
     4.5,
     "ink/current-bg (current row)",
   );
-  // Border of a choice (--control in ds.css: 55% ink on the surface).
-  check(composite({ hex: parseColor(val(vars, "--ink")).hex, a: 0.55 }, bg("--surface")), bg("--surface"), 3, "control/surface (choice border)");
+  // Border of a choice.
+  const mix = val(vars, "--control").match(/^color-mix\(in srgb, var\((--[\w-]+)\) (\d+)%, var\((--[\w-]+)\)\)$/);
+  check(composite({ hex: bg(mix[1]), a: mix[2] / 100 }, bg(mix[3])), bg("--surface"), 3, "control/surface (choice border)");
   // Toggle knob on the on-track (accent) and off-track (switch-off).
   check(WHITE, bg("--accent"), 3, "knob/accent (toggle on)");
   check(WHITE, bg("--switch-off"), 3, "knob/switch-off (toggle off)");

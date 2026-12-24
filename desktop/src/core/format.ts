@@ -58,6 +58,12 @@ export function accountLabel(a: Account, all: Account[]): string {
   return all.some((x) => x.id !== a.id && panelTitle(x) === name) ? accountTitle(a) : name;
 }
 
+/** `accountLabel` for an ID, also when the account is not in the list (any more). */
+export function labelOf(id: string, all: Account[]): string {
+  const a = all.find((x) => x.id === id);
+  return a ? accountLabel(a, all) : id.slice(0, 8);
+}
+
 /** Line 2: plan and organization. */
 export function planLine(a: Account): string {
   return [a.details?.plan, a.details?.orgName].filter(Boolean).join(", ") || "Plan unknown";
@@ -100,8 +106,8 @@ export function lastUsedLine(a: Account, now: number = Date.now() / 1000): strin
 }
 
 export function loginText(a: Account, now: number = Date.now() / 1000): string {
-  if (!a.savedLogin) return "No saved login";
-  return `Login saved ${relative(a.savedAt, now)}${a.savedMode === "auto" ? " (auto)" : ""}`;
+  if (!a.savedLogin) return "No desktop login";
+  return `Desktop login saved ${relative(a.savedAt, now)}${a.savedMode === "auto" ? " (auto)" : ""}`;
 }
 
 /** "CLI login saved 5 min. ago" or "No CLI login" (Model.swift cliLoginText). */
@@ -136,6 +142,13 @@ export function resetTime(t: number, now: number, timeZone?: string): string {
     ? { hour: "numeric", minute: "2-digit" }
     : { weekday: "short", hour: "numeric", minute: "2-digit" };
   return new Intl.DateTimeFormat("en-US", { ...opts, timeZone }).format(date);
+}
+
+/** The words for a bar label: `title` over the bar, `name` in a sentence ("5-hour limit resets…"). */
+export function limitWords(label: string): { title: string; name: string } {
+  if (label === "5h") return { title: "5 hours", name: windowName("5h") };
+  if (label === "Week") return { title: label, name: windowName("week") };
+  return { title: label, name: label };
 }
 
 /** The bar label of a limit kind: "5h", "Week", the model name of a scoped limit, or the kind in words. */
@@ -176,15 +189,15 @@ export function liveUsageReason(error: string): string {
     case "network":
       return "No connection to claude.ai.";
     case "no-login":
-      return "This account has no saved login.";
+      return "This account has no saved desktop login.";
     case "decrypt":
-      return "The saved login could not be read.";
+      return "The saved desktop login could not be read.";
     case "decrypt-app-bound":
       return "Windows protects this login so that only Claude can read it. Live usage is not available for it.";
     case "not-json":
       return "claude.ai sent an unexpected answer.";
     case "http-401":
-      return "The saved login has expired. Switch to this account to sign in again.";
+      return "The saved desktop login has expired. Switch the desktop app to this account to sign in again.";
     case "http-403":
       return "claude.ai refused the request (HTTP 403).";
     default:

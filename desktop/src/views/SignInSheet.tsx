@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import { X } from "lucide-react";
 import { useAppStore } from "~/store";
-import { cliStoreText } from "~/core/copy";
-import { accountLabel } from "~/core/format";
-import { cliSupported, hasLogin, resumeCommands } from "~/core/logic";
-import type { Place, SignInFlow } from "~/core/types";
-import { Button, CopyLine, countSessions, PLACE_NAME, placeText, SessionList, Step } from "~/components/ui";
+import { confirmLabel, noLogoutText, placeText, signOutHereText } from "~/core/copy";
+import { cliSupported, hasLogin } from "~/core/logic";
+import type { Place, SignInFlow } from "~/core/flow";
+import { useAccountLabel, useSessionsToQuit } from "~/components/hooks";
+import { Button, CopyLine, PLACE_NAME, Radio, ReopenCommands, SessionList, Step } from "~/components/ui";
 
 const ORDER: SignInFlow["phase"][] = ["ready", "saving", "waiting", "saved"];
 
@@ -14,8 +14,9 @@ export function SignInSheet({ flow }: { flow: SignInFlow }) {
   const s = useAppStore();
   const ref = useRef<HTMLElement>(null);
   const { place, id, phase, message } = flow;
-  const { readSessions, closeSignIn } = s;
-  const open = s.sessions.length > 0;
+  const { closeSignIn } = s;
+  const label = useAccountLabel();
+  const { sessions, wait } = useSessionsToQuit(phase === "ready");
   const mayClose = (phase === "ready" || phase === "saved") && s.busy === null;
   // The keyboard focus moves into the sheet, stays in it when a step replaces its buttons, and returns
   // to the button that opened it.
@@ -33,11 +34,6 @@ export function SignInSheet({ flow }: { flow: SignInFlow }) {
     if (document.activeElement === document.body) ref.current?.focus();
   }, [phase, place]);
   useEffect(() => {
-    if (!open || phase !== "ready") return;
-    const t = setInterval(() => void readSessions(), 3000);
-    return () => clearInterval(t);
-  }, [open, phase, readSessions]);
-  useEffect(() => {
     if (!mayClose) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") closeSignIn();
@@ -46,14 +42,9 @@ export function SignInSheet({ flow }: { flow: SignInFlow }) {
     return () => window.removeEventListener("keydown", onKey);
   }, [mayClose, closeSignIn]);
 
-  const label = (x: string | null) => {
-    const a = x ? s.account(x) : null;
-    return a ? accountLabel(a, s.accounts) : x ? x.slice(0, 8) : "";
-  };
   const a = id ? s.account(id) : null;
   const who = a ? label(a.id) : "the new account";
   const cli = s.status !== null && cliSupported(s.status);
-  const wait = s.platform === "windows" && open;
   const saved = flow.savedId ? s.account(flow.savedId) : null;
   const other: Place = place === "desktop" ? "cli" : "desktop";
   const otherMissing = saved !== null && !hasLogin(saved, other) && (other === "desktop" || cli);
@@ -66,22 +57,19 @@ export function SignInSheet({ flow }: { flow: SignInFlow }) {
   const title = a ? `Sign in to ${who}` : "Add account";
 
   return (
-    <div className="fixed inset-0 z-50 flex justify-end bg-black/30">
+    <div className="fixed inset-0 z-50 flex justify-end bg-scrim">
       <aside ref={ref} tabIndex={-1} role="dialog" aria-modal="true" aria-label={title} className="ds-side flex w-[360px] flex-col bg-surface outline-none!">
-        <div className="flex items-center gap-2 px-5 py-3">
+        <div className="flex items-center gap-2 px-6 py-3">
           <h2 className="ds-title min-w-0 flex-1 truncate leading-7!">{title}</h2>
           {mayClose && <Button kind="quiet" icon aria-label="Close" title="Close" onClick={closeSignIn}><X size={16} /></Button>}
         </div>
-        <div className="min-h-0 flex-1 space-y-5 overflow-y-auto px-5 py-2">
+        <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-6 py-2">
           {phase === "ready" && cli && !(a && (hasLogin(a, "desktop") || hasLogin(a, "cli"))) && (
             <div role="radiogroup" aria-label="Where to sign in">
               <p className="ds-meta mb-1">Where do you want to sign in?</p>
               <div className="grid grid-cols-2 gap-2">
                 {(["desktop", "cli"] as const).map((p) => (
-                  <button key={p} type="button" role="radio" aria-checked={p === place} className="ds-choice" onClick={() => void s.openSignIn(p, id)}>
-                    <i aria-hidden />
-                    {PLACE_NAME[p]}
-                  </button>
+                  <Radio key={p} checked={p === place} onClick={() => void s.openSignIn(p, id)}>{PLACE_NAME[p]}</Radio>
                 ))}
               </div>
             </div>
@@ -91,20 +79,18 @@ export function SignInSheet({ flow }: { flow: SignInFlow }) {
             <Step state={step(1)} title={flow.before ? `Save the login of ${label(flow.before)}, then sign out here` : "Get ready for the sign-in"}>
               {at <= 1 && (
                 <p className="ds-meta">
-                  {place === "desktop"
-                    ? "Claude quits and opens signed out. Tasks that run in it stop."
-                    : `Only on this computer. The saved login keeps working, in ${cliStoreText(s.status?.cliStore)}.`}
+                  {signOutHereText(place, s.status?.cliStore)}
                 </p>
               )}
-              {phase === "ready" && open && <SessionList sessions={s.sessions} wait={wait} />}
+              {phase === "ready" && sessions.length > 0 && <SessionList sessions={sessions} wait={wait} />}
               {phase === "ready" && message && <p className="ds-meta mt-1" role="alert" style={{ color: "var(--err)" }}>{message}</p>}
             </Step>
-            <Step state={step(2)} title={place === "desktop" ? `Sign in to ${who} in the Claude window` : `Sign in to ${who} in a terminal`}>
+            <Step state={step(2)} title={place === "desktop" ? `Sign in to ${who} in the desktop app` : `Sign in to ${who} in a terminal`}>
               {phase === "waiting" && place === "cli" && (
-                <div className="mt-1.5 space-y-1.5">
+                <div className="mt-2 space-y-2">
                   <CopyLine text="claude" />
                   <CopyLine text="/login" />
-                  <p className="ds-meta">Do not use /logout. It ends the login on the server, and the saved copy stops working too.</p>
+                  <p className="ds-meta">{noLogoutText}</p>
                 </div>
               )}
               {phase === "waiting" && place === "desktop" && <p className="ds-meta">This page continues by itself after the sign-in.</p>}
@@ -112,19 +98,14 @@ export function SignInSheet({ flow }: { flow: SignInFlow }) {
             </Step>
             <Step state={at >= 3 ? "done" : "todo"} title={saved ? `The login of ${label(saved.id)} is saved` : "The app saves the login"} />
           </ol>
-          {phase === "saved" && flow.quit.length > 0 && (
-            <div className="pl-7">
-              <p className="ds-meta mb-1">Open the conversations again:</p>
-              <div className="space-y-1">{resumeCommands(flow.quit).map((c) => <CopyLine key={c} text={c} />)}</div>
-            </div>
-          )}
+          {phase === "saved" && <ReopenCommands sessions={flow.quit} />}
         </div>
-        <div className="flex justify-end gap-2 border-t border-line px-5 py-3.5">
+        <div className="flex justify-end gap-2 border-t border-line px-6 py-4">
           {phase === "ready" && (
             <>
               <Button kind="quiet" onClick={closeSignIn}>Cancel</Button>
               <Button kind="primary" disabled={wait || s.busy !== null} onClick={() => void s.startSignIn()}>
-                {wait ? `Waiting for ${countSessions(s.sessions.length)}` : open ? `Quit ${countSessions(s.sessions.length)} and start` : "Start"}
+                {confirmLabel("Start", sessions.length, wait)}
               </Button>
             </>
           )}

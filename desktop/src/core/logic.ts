@@ -11,6 +11,7 @@ import {
   usageBarLabel,
   windowName,
 } from "./format";
+import type { Place, SwitchChoice } from "./flow";
 import type {
   Account,
   CachedUsage,
@@ -19,9 +20,7 @@ import type {
   LiveLimit,
   LiveRowState,
   PausedSession,
-  Place,
   Status,
-  SwitchChoice,
   UsageBar,
   UsageWarning,
 } from "./types";
@@ -353,11 +352,12 @@ export interface Suggestion {
   place: Place;
   from: Account;
   to: Account;
-  /** The highest limit of `to`, in percent. */
-  used: number;
+  /** The highest limit of `to`, in percent; null when live usage is off or was not read. */
+  used: number | null;
 }
 
-/** The desktop app first, then the CLI. Only visible accounts with a saved login for that place, under 70%. */
+/** The desktop app first, then the CLI. Only visible accounts with a saved login for that place: the one with
+ * the lowest usage under 70%, or, without a reading, one that is on no limit the app knows of. */
 export function suggestion(
   s: Status,
   showHidden: boolean,
@@ -372,8 +372,9 @@ export function suggestion(
     let best: Suggestion | null = null;
     for (const to of visibleAccounts(s, showHidden)) {
       const used = maxUsage(s, to, cache, now);
-      if (to.id === from.id || !hasLogin(to, place) || used === null || used >= 70 || stopped.has(to.id)) continue;
-      if (!best || used < best.used) best = { place, from, to, used };
+      const limited = stopped.has(to.id) || (to.limit?.resetsAt ?? 0) > now;
+      if (to.id === from.id || !hasLogin(to, place) || (used === null ? limited : used >= 70 || stopped.has(to.id))) continue;
+      if (!best || (used !== null && used < (best.used ?? 100))) best = { place, from, to, used };
     }
     if (best) return best;
   }
@@ -412,9 +413,15 @@ export function hasLogin(a: Account, place: Place): boolean {
   return place === "desktop" ? a.savedLogin : cliSaved(a);
 }
 
-/** One line of the quit list: "~/code/web · GNOME Terminal". */
+/** The user chose an account for a place and has not confirmed it yet. */
+export function hasChoice(c: SwitchChoice): boolean {
+  return c.desktop !== undefined || c.cli !== undefined;
+}
+
+/** One line of the quit list: "~/code/web · GNOME Terminal". Without a folder (Windows), the process ID tells
+ * two sessions in one terminal app apart. */
 export function sessionLine(x: CliSession): string {
-  return [x.cwd === "" ? "Unknown folder" : x.cwd, x.app].filter((p) => p !== "").join(" · ");
+  return [x.cwd === "" ? `Process ${x.pid}` : x.cwd, x.app].filter((p) => p !== "").join(" · ");
 }
 
 function shellQuote(v: string): string {

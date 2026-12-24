@@ -1,11 +1,6 @@
 /* Shared looks of the app, used through components/ui.tsx. Colors: tokens.css. Type: title 15, name and
  * body 13, meta 12. Space: 4 8 12 16 24. Radius: 6px for controls, 10px for panels, round for choices. */
 
-:root {
-  --control: color-mix(in srgb, var(--ink) 55%, var(--surface)); /* border of a choice: >= 3:1 on the surface */
-  --hover: color-mix(in srgb, var(--ink) 6%, var(--surface));
-}
-
 .ds-title { font-size: 15px; line-height: 20px; font-weight: 600; color: var(--ink); }
 .ds-name { font-size: 13px; line-height: 18px; font-weight: 600; color: var(--ink); }
 .ds-body { font-size: 13px; line-height: 18px; color: var(--ink); }
@@ -14,18 +9,18 @@
 .ds-panel { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; }
 
 .ds-btn {
-  display: inline-flex; align-items: center; justify-content: center; gap: 6px; flex-shrink: 0;
-  height: 28px; padding: 0 10px; border: 1px solid var(--line); border-radius: 6px;
+  display: inline-flex; align-items: center; justify-content: center; gap: 8px; flex-shrink: 0;
+  height: 28px; padding: 0 12px; border: 1px solid var(--line); border-radius: 6px;
   background: var(--surface); color: var(--ink); font-size: 13px; font-weight: 500; white-space: nowrap;
   transition: background-color 0.12s, transform 0.12s;
 }
 .ds-btn:hover:not(:disabled) { background: var(--hover); }
 .ds-btn:active:not(:disabled) { transform: translateY(1px); }
 .ds-btn:disabled { opacity: 0.5; }
-.ds-btn[data-kind="primary"] { background: var(--accent); border-color: transparent; color: #fff; }
-.ds-btn[data-kind="primary"]:hover:not(:disabled) { background: color-mix(in srgb, #000 12%, var(--accent)); }
-.ds-btn[data-kind="danger"] { background: var(--danger); border-color: transparent; color: #fff; }
-.ds-btn[data-kind="danger"]:hover:not(:disabled) { background: color-mix(in srgb, #000 12%, var(--danger)); }
+.ds-btn[data-kind="primary"] { background: var(--accent); border-color: transparent; color: var(--on-fill); }
+.ds-btn[data-kind="primary"]:hover:not(:disabled) { background: var(--accent-hover); }
+.ds-btn[data-kind="danger"] { background: var(--danger); border-color: transparent; color: var(--on-fill); }
+.ds-btn[data-kind="danger"]:hover:not(:disabled) { background: var(--danger-hover); }
 .ds-btn[data-kind="quiet"] { border-color: transparent; background: transparent; }
 .ds-btn[data-kind="quiet"]:hover:not(:disabled) { background: var(--wash); }
 .ds-btn[data-kind="link"] { border-color: transparent; background: transparent; color: var(--accent-ink); padding: 0 8px; }
@@ -44,7 +39,7 @@
 .ds-choice i::after { content: ""; width: 6px; height: 6px; border-radius: 50%; background: transparent; }
 .ds-choice[aria-checked="true"] { color: var(--accent-ink); font-weight: 600; }
 .ds-choice[aria-checked="true"] i { border-color: var(--accent); background: var(--accent); }
-.ds-choice[aria-checked="true"] i::after { background: #fff; }
+.ds-choice[aria-checked="true"] i::after { background: var(--on-fill); }
 .ds-choice[data-state="next"] { background: var(--tonal-bg); }
 .ds-choice[data-state="leaving"] { color: var(--ink); }
 

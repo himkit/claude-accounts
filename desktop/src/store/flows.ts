@@ -2,12 +2,13 @@
 // (one sheet for a new account and for a missing login). Part of the real store (useStore.ts); every
 // change of files is an engine command.
 
-import { accountLabel } from "~/core/format";
+import { labelOf } from "~/core/format";
 import { resultTitle, sessionsStayedText } from "~/core/copy";
-import { account, cliSaved, cliSupported, inUse } from "~/core/logic";
+import { account, cliSaved, cliSupported, hasChoice, inUse } from "~/core/logic";
 import { engineJson, parseCliQuit, parseCliSessions } from "~/core/parse";
 import type { AppNotifier } from "~/core/notifier";
-import type { CliSession, Place, SwitchChoice, SwitchFlow, SwitchItem, SwitchStep } from "~/core/types";
+import type { Place, SwitchChoice, SwitchFlow, SwitchItem, SwitchStep } from "~/core/flow";
+import type { CliSession } from "~/core/types";
 import type { AppStore } from "./contract";
 
 interface Context {
@@ -34,6 +35,18 @@ export function createFlows({ get, update, notifier, nowSec, sleep, recordSucces
   /** The result on screen when a further switch (Try again, Switch back) stops at the review. */
   let previous: Extract<SwitchFlow, { kind: "done" }> | null = null;
 
+  /** Windows: the sessions the user quit while the list was open, for the way to open them again. */
+  let quitByUser: CliSession[] = [];
+  const show = (open: CliSession[]) => {
+    if (get().platform === "windows") quitByUser.push(...get().sessions.filter((x) => !open.some((y) => y.pid === x.pid)));
+    update({ sessions: open });
+  };
+  const takeQuitByUser = (): CliSession[] => {
+    const list = quitByUser;
+    quitByUser = [];
+    return list;
+  };
+
   /** The claude sessions in terminals and editors; [] also when the engine cannot list them (it then
    * refuses the switch by itself). */
   async function openSessions(): Promise<CliSession[]> {
@@ -51,7 +64,7 @@ export function createFlows({ get, update, notifier, nowSec, sleep, recordSucces
     const open = await openSessions();
     const seen = new Set(get().sessions.map((x) => x.pid));
     const ask = open.length > 0 && (get().platform === "windows" || open.some((x) => !seen.has(x.pid)));
-    update({ sessions: open });
+    show(open);
     return ask ? null : open;
   }
 
@@ -68,16 +81,12 @@ export function createFlows({ get, update, notifier, nowSec, sleep, recordSucces
     }
   }
 
-  const label = (id: string): string => {
-    const s = get().status;
-    const a = s ? account(s, id) : null;
-    return a && s ? accountLabel(a, s.accounts) : id.slice(0, 8);
-  };
+  const label = (id: string): string => labelOf(id, get().accounts);
 
   async function startSwitch(asked?: SwitchChoice): Promise<void> {
     const choice = asked ?? get().choice;
     const st = get().status;
-    if (!st || get().busy !== null || (!choice.desktop && !choice.cli)) return;
+    if (!st || get().busy !== null || !hasChoice(choice)) return;
     const shown = get().flow;
     if (shown?.kind === "done") previous = shown;
     update({ busy: "Switching…", banner: null });
@@ -108,14 +117,14 @@ export function createFlows({ get, update, notifier, nowSec, sleep, recordSucces
     const notes: string[] = [];
     const add = (place: Place, state: SwitchItem["state"], message: string | null = null) =>
       items.push({ place, id: choice[place]!, state, message });
-    let quit: CliSession[] = [];
+    let quit = takeQuitByUser();
     let stopped = false; // a part failed in a way that leaves the rest undone
 
     update({ choice: {}, sessions: [] });
     if (toQuit.length > 0) {
       at("quit");
       const q = await quitSessions(toQuit);
-      quit = q.quit;
+      quit = [...quit, ...q.quit];
       if (q.error !== null) {
         stopped = true;
         if (choice.desktop) add("desktop", "skipped");
@@ -233,6 +242,7 @@ export function createFlows({ get, update, notifier, nowSec, sleep, recordSucces
 
     cancelChoice() {
       if (get().busy !== null) return;
+      takeQuitByUser();
       update({ choice: {}, sessions: [], flow: previous });
       cliFollows = false;
       previous = null;
@@ -241,7 +251,9 @@ export function createFlows({ get, update, notifier, nowSec, sleep, recordSucces
     async readSessions() {
       const wanted = () => get().choice.cli !== undefined || (get().signIn?.place === "cli" && get().signIn?.phase === "ready");
       const list = wanted() ? await openSessions() : [];
-      if (get().busy === null) update({ sessions: wanted() ? list : [] });
+      if (get().busy !== null) return;
+      if (wanted()) show(list);
+      else update({ sessions: [] });
     },
 
     startSwitch,
@@ -256,6 +268,7 @@ export function createFlows({ get, update, notifier, nowSec, sleep, recordSucces
       const before = (st ? inUse(st)[place] : undefined) ?? null;
       previous = null;
       cliFollows = false;
+      takeQuitByUser();
       update({ signIn: { place, id, before, phase: "ready", savedId: null, message: null, quit: [] }, choice: {}, flow: null, sessions: [] });
       await get().readSessions();
     },
@@ -272,7 +285,7 @@ export function createFlows({ get, update, notifier, nowSec, sleep, recordSucces
           const list = await sessionsToQuit();
           if (list === null) return back(null);
           const q = await quitSessions(list);
-          quit = [...quit, ...q.quit];
+          quit = [...quit, ...takeQuitByUser(), ...q.quit];
           if (q.error !== null) {
             back(q.error);
             return get().readSessions();

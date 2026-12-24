@@ -1,11 +1,11 @@
 import { useEffect, useRef, type ReactNode } from "react";
 import { ArrowRight, X } from "lucide-react";
 import { useAppStore } from "~/store";
-import { resultTitle } from "~/core/copy";
-import { accountLabel } from "~/core/format";
-import { cliSupported, hasLogin, inUse, resumeCommands } from "~/core/logic";
-import type { Place, SwitchChoice, SwitchFlow, SwitchStep } from "~/core/types";
-import { Button, CopyLine, countSessions, PLACE_ICON, PLACE_NAME, placeText, SessionList, Step } from "~/components/ui";
+import { confirmLabel, desktopSwitchText, placeText, resultTitle, suggestionText } from "~/core/copy";
+import { cliSupported, hasChoice, hasLogin, inUse } from "~/core/logic";
+import type { Place, SwitchChoice, SwitchFlow, SwitchItem, SwitchStep } from "~/core/flow";
+import { useAccountLabel, useSessionsToQuit } from "~/components/hooks";
+import { Button, PLACE_ICON, PLACE_NAME, ReopenCommands, SessionList, Step } from "~/components/ui";
 
 const PLACES: Place[] = ["desktop", "cli"];
 const STEP_TEXT: Record<SwitchStep, string> = {
@@ -18,10 +18,10 @@ const STEP_TEXT: Record<SwitchStep, string> = {
 /** The bar under the table. One place for the whole switch: suggestion, review, progress, result. */
 export function SwitchBar() {
   const s = useAppStore();
-  const label = useLabel();
+  const label = useAccountLabel();
   const ref = useRef<HTMLDivElement>(null);
   const { flow } = s;
-  const chosen = s.choice.desktop !== undefined || s.choice.cli !== undefined;
+  const chosen = hasChoice(s.choice);
   const kind = flow?.kind === "run" ? "run" : chosen ? "review" : flow ? "done" : "none";
   // The button that was just used is gone: keep the keyboard focus here, so Escape and Tab go on from the bar.
   const last = useRef(kind);
@@ -43,21 +43,13 @@ export function SwitchBar() {
   );
 }
 
-function useLabel() {
-  const s = useAppStore();
-  return (id: string | null | undefined): string => {
-    const a = id ? s.account(id) : null;
-    return a ? accountLabel(a, s.accounts) : (id?.slice(0, 8) ?? "");
-  };
-}
-
 function Bar({ label, children }: { label: string; children: ReactNode }) {
-  return <section aria-label={label} className="ds-up min-h-0 overflow-y-auto border-t border-line bg-surface px-5 py-3.5">{children}</section>;
+  return <section aria-label={label} className="ds-up min-h-0 overflow-y-auto border-t border-line bg-surface px-6 py-4">{children}</section>;
 }
 
 function SuggestionBar() {
   const s = useAppStore();
-  const label = useLabel();
+  const label = useAccountLabel();
   const x = s.suggestion;
   if (!x || s.busy !== null) return null;
   const to = label(x.to.id);
@@ -65,7 +57,7 @@ function SuggestionBar() {
     <Bar label="Suggestion">
       <div className="flex items-center gap-4">
         <p className="ds-body min-w-0 flex-1">
-          {label(x.from.id)} is at its limit, or close to it, in the {placeText(x.place)}. {to} has the most room, {Math.round(x.used)}% used.
+          {suggestionText(x, label(x.from.id), to)}
         </p>
         <Button onClick={() => void s.choose(x.place, x.to.id)}><span className="max-w-[180px] truncate">Choose {to}</span></Button>
       </div>
@@ -75,19 +67,12 @@ function SuggestionBar() {
 
 function Review() {
   const s = useAppStore();
-  const label = useLabel();
-  const { choice, sessions, readSessions } = s;
-  const open = sessions.length > 0;
-  // The list stays true while the user reads it, and on Windows it gets shorter as the user quits them.
-  useEffect(() => {
-    if (!open) return;
-    const t = setInterval(() => void readSessions(), 3000);
-    return () => clearInterval(t);
-  }, [open, readSessions]);
+  const label = useAccountLabel();
+  const { choice } = s;
+  const { sessions, wait } = useSessionsToQuit(true);
   if (!s.status) return null;
   const now = inUse(s.status);
   const places = PLACES.filter((p) => choice[p]);
-  const wait = s.platform === "windows" && open;
   // One place chosen and the other can follow: offer it here, so both take one confirmation.
   const other: Place = places[0] === "desktop" ? "cli" : "desktop";
   const a = places.length === 1 ? s.account(choice[places[0]]!) : null;
@@ -95,7 +80,7 @@ function Review() {
   return (
     <Bar label="Review the switch">
       <div className="flex items-end gap-6">
-        <div className="min-w-0 flex-1 space-y-1.5">
+        <div className="min-w-0 flex-1 space-y-2">
           {places.map((p) => {
             const Icon = PLACE_ICON[p];
             return (
@@ -113,13 +98,13 @@ function Review() {
               <span className="max-w-[320px] truncate">Switch the {placeText(other)} to {label(a.id)} too</span>
             </Button>
           )}
-          {choice.desktop && <p className="ds-meta">Claude quits and opens again. Tasks that run in it stop.</p>}
-          {open && <SessionList sessions={sessions} wait={wait} />}
+          {choice.desktop && <p className="ds-meta">{desktopSwitchText}</p>}
+          {sessions.length > 0 && <SessionList sessions={sessions} wait={wait} />}
         </div>
         <div className="flex shrink-0 gap-2">
           <Button kind="quiet" disabled={s.busy !== null} onClick={() => s.cancelChoice()}>Cancel</Button>
           <Button kind="primary" disabled={wait || s.busy !== null} onClick={() => void s.startSwitch()}>
-            {wait ? `Waiting for ${countSessions(sessions.length)}` : open ? `Quit ${countSessions(sessions.length)} and switch` : "Switch"}
+            {confirmLabel("Switch", sessions.length, wait)}
           </Button>
         </div>
       </div>
@@ -130,7 +115,7 @@ function Review() {
 function Progress({ flow }: { flow: Extract<SwitchFlow, { kind: "run" }> }) {
   return (
     <Bar label="Switching">
-      <ol className="flex flex-wrap gap-x-5 gap-y-2">
+      <ol className="flex flex-wrap gap-x-6 gap-y-2">
         {flow.steps.map((x, i) => <Step key={x} title={STEP_TEXT[x]} state={i < flow.at ? "done" : i === flow.at ? "now" : "todo"} />)}
       </ol>
       {flow.steps[flow.at] === "desktop" && <p className="ds-meta mt-2">If Claude asks to confirm the quit, click Quit.</p>}
@@ -142,8 +127,8 @@ const ICON_OF = { done: "done", signin: "error", failed: "error", skipped: "skip
 
 function Result({ flow }: { flow: Extract<SwitchFlow, { kind: "done" }> }) {
   const s = useAppStore();
-  const label = useLabel();
-  const pick = (f: (p: SwitchFlowItem) => string | undefined): SwitchChoice =>
+  const label = useAccountLabel();
+  const pick = (f: (p: SwitchItem) => string | undefined): SwitchChoice =>
     Object.fromEntries(flow.items.map((x) => [x.place, f(x)] as const).filter(([, id]) => id));
   const retry = pick((x) => (x.state === "failed" || x.state === "skipped" ? x.id : undefined));
   const back = pick((x) => (x.state === "done" || x.state === "signin" ? flow.before[x.place] : undefined));
@@ -160,12 +145,7 @@ function Result({ flow }: { flow: Extract<SwitchFlow, { kind: "done" }> }) {
             ))}
           </ul>
           {flow.notes.length > 0 && <p className="ds-meta pl-7">{flow.notes.join(" ")}</p>}
-          {flow.quit.length > 0 && (
-            <div className="pl-7">
-              <p className="ds-meta mb-1">Open the conversations again:</p>
-              <div className="max-w-[460px] space-y-1">{resumeCommands(flow.quit).map((c) => <CopyLine key={c} text={c} />)}</div>
-            </div>
-          )}
+          <ReopenCommands sessions={flow.quit} />
         </div>
         <div className="flex shrink-0 gap-2">
           {Object.keys(back).length > 0 && <Button disabled={busy} onClick={() => void s.startSwitch(back)}>Switch back</Button>}
@@ -176,4 +156,3 @@ function Result({ flow }: { flow: Extract<SwitchFlow, { kind: "done" }> }) {
     </Bar>
   );
 }
-type SwitchFlowItem = Extract<SwitchFlow, { kind: "done" }>["items"][number];

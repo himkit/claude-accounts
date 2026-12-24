@@ -1,36 +1,37 @@
 // The building blocks of the design system (looks: styles/ds.css).
 
-import { useState, type ButtonHTMLAttributes, type ReactNode } from "react";
+import { useState, type ButtonHTMLAttributes, type ReactNode, type Ref } from "react";
 import { Check, Copy, LoaderCircle, Minus, Monitor, SquareTerminal, TriangleAlert } from "lucide-react";
 import { useAppStore } from "~/store";
-import { usageLevel } from "~/core/format";
-import { sessionLine } from "~/core/logic";
-import type { CliSession, Place, UsageBar } from "~/core/types";
+import { reopenText, sessionsText } from "~/core/copy";
+import { limitWords, usageBar } from "~/core/format";
+import { resumeCommands, sessionLine } from "~/core/logic";
+import type { Place } from "~/core/flow";
+import type { CliSession, UsageBar } from "~/core/types";
 
 export const PLACE_NAME: Record<Place, string> = { desktop: "Desktop app", cli: "CLI" };
 export const PLACE_ICON = { desktop: Monitor, cli: SquareTerminal };
-/** The name inside a sentence. */
-export const placeText = (p: Place) => (p === "desktop" ? "desktop app" : "CLI");
 
 /** One primary button on screen at a time. `icon`: a square button; give it an aria-label. */
-export function Button({ kind, icon, ...p }: { kind?: "primary" | "danger" | "quiet" | "link"; icon?: boolean } & ButtonHTMLAttributes<HTMLButtonElement>) {
+export function Button({ kind, icon, ...p }: { kind?: "primary" | "danger" | "quiet" | "link"; icon?: boolean; ref?: Ref<HTMLButtonElement> } & ButtonHTMLAttributes<HTMLButtonElement>) {
   return <button type="button" className="ds-btn" data-kind={kind} data-icon={icon || undefined} {...p} />;
 }
 
-const levelText = { normal: "var(--ink)", high: "var(--warn)", critical: "var(--err)" };
-const levelFill = { normal: "var(--bar-quiet)", high: "var(--bar-high)", critical: "var(--bar-critical)" };
+const LEVEL_TEXT = { normal: "var(--ink)", high: "var(--warn)", critical: "var(--err)" };
+/** The color of a usage bar by its level. */
+export const LEVEL_FILL = { normal: "var(--bar-quiet)", high: "var(--bar-high)", critical: "var(--bar-critical)" };
 
 /** One usage limit: name, percent, bar. */
 export function Meter({ bar }: { bar: UsageBar }) {
-  const level = usageLevel(bar.percent);
+  const b = usageBar(bar);
   return (
-    <div title={bar.resetText ? `Resets ${bar.resetText}` : undefined}>
+    <div title={b.resetText ? `Resets ${b.resetText}` : undefined}>
       <div className="ds-meta flex justify-between gap-2">
-        <span className="truncate">{bar.label === "5h" ? "5 hours" : bar.label}</span>
-        <span className="font-semibold tabular-nums" style={{ color: levelText[level] }}>{Math.round(bar.percent)}%</span>
+        <span className="truncate">{limitWords(b.label).title}</span>
+        <span className="font-semibold tabular-nums" style={{ color: LEVEL_TEXT[b.level] }}>{b.text}</span>
       </div>
       <div className="mt-1 h-1 overflow-hidden rounded-full bg-track" aria-hidden>
-        <div className="h-full rounded-full" style={{ width: `${Math.max(0, Math.min(100, bar.percent))}%`, background: levelFill[level] }} />
+        <div className="h-full rounded-full" style={{ width: `${Math.round(b.fraction * 100)}%`, background: LEVEL_FILL[b.level] }} />
       </div>
     </div>
   );
@@ -42,17 +43,18 @@ const CHOICE_TEXT: Record<ChoiceState, string> = { "in-use": "In use", ready: "R
 /** One account in one place of the table. `label` names both for a screen reader. */
 export function Choice({ state, label, ...p }: { state: ChoiceState; label: string } & ButtonHTMLAttributes<HTMLButtonElement>) {
   return (
-    <button
-      type="button"
-      role="radio"
-      aria-checked={state === "in-use" || state === "next"}
-      aria-label={`${label}: ${CHOICE_TEXT[state]}`}
-      data-state={state}
-      className="ds-choice"
-      {...p}
-    >
-      <i aria-hidden />
+    <Radio checked={state === "in-use" || state === "next"} aria-label={`${label}: ${CHOICE_TEXT[state]}`} data-state={state} {...p}>
       {CHOICE_TEXT[state]}
+    </Radio>
+  );
+}
+
+/** One of several, as a button with a round mark. */
+export function Radio({ checked, children, ...p }: { checked: boolean } & ButtonHTMLAttributes<HTMLButtonElement>) {
+  return (
+    <button type="button" role="radio" aria-checked={checked} className="ds-choice" {...p}>
+      <i aria-hidden />
+      {children}
     </button>
   );
 }
@@ -83,7 +85,7 @@ export function CopyLine({ text }: { text: string }) {
   const s = useAppStore();
   const [done, setDone] = useState(false);
   return (
-    <div className="flex items-center gap-2 rounded-md bg-wash py-0.5 pr-0.5 pl-2.5">
+    <div className="flex items-center gap-2 rounded-md bg-wash py-1 pr-1 pl-3">
       <code className="ds-code min-w-0 flex-1 truncate" title={text}>{text}</code>
       <Button
         kind="quiet"
@@ -106,14 +108,9 @@ export function CopyLine({ text }: { text: string }) {
 
 /** The claude sessions that must quit before the CLI can change. On Windows the user quits them. */
 export function SessionList({ sessions, wait }: { sessions: CliSession[]; wait: boolean }) {
-  const one = sessions.length === 1;
   return (
     <div className="ds-meta">
-      <p>
-        {wait
-          ? `Type /exit in ${one ? "this claude session" : "these claude sessions"} first. The list updates by itself.`
-          : `${one ? "This claude session quits" : "These claude sessions quit"} first, so none can write its old login back. Work in progress stops, the conversations stay.`}
-      </p>
+      <p>{sessionsText(sessions.length, wait)}</p>
       <ul className="mt-1">
         {sessions.map((x) => <li key={x.pid} className="ds-code truncate">{sessionLine(x)}</li>)}
       </ul>
@@ -121,5 +118,14 @@ export function SessionList({ sessions, wait }: { sessions: CliSession[]; wait: 
   );
 }
 
-/** "1 session" or "2 sessions". */
-export const countSessions = (n: number) => (n === 1 ? "1 session" : `${n} sessions`);
+/** The commands that open quit claude sessions again. */
+export function ReopenCommands({ sessions }: { sessions: CliSession[] }) {
+  if (sessions.length === 0) return null;
+  const commands = resumeCommands(sessions);
+  return (
+    <div className="max-w-[492px] pl-7">
+      <p className="ds-meta mb-1">{reopenText(commands)}</p>
+      <div className="space-y-1">{commands.map((c) => <CopyLine key={c} text={c} />)}</div>
+    </div>
+  );
+}

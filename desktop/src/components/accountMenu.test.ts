@@ -23,7 +23,7 @@ describe("account menu", () => {
     const { item } = items(account({ current: true }));
     expect(item("Hide from list")).toMatchObject({ disabled: true, disabledReason: "An account in use always shows." });
     expect(item("Remove account…")?.disabled).toBe(true);
-    expect(item("Remove account…")?.disabledReason).toContain("current account");
+    expect(item("Remove account…")?.disabledReason).toContain("The desktop app uses this account");
   });
   it("a hidden account can be shown again", () => {
     const a = account({ hidden: true });

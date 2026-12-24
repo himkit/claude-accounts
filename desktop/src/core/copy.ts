@@ -5,11 +5,61 @@
 // Frozen contract file: changes go through the orchestrator so both lanes see them.
 
 import { accountTitle, shortTitle } from "./format";
-import { sessionLine } from "./logic";
-import type { Account, BackupInfo, Banner, CliSession, Place, Status, SwitchItem, SyncResult } from "./types";
+import { sessionLine, type Suggestion } from "./logic";
+import type { Place, SwitchItem } from "./flow";
+import type { Account, BackupInfo, Banner, CliSession, Status, SyncResult } from "./types";
 import type { ConfirmText, Platform } from "~/store/contract";
 
 const PLACE: Record<Place, string> = { desktop: "desktop app", cli: "CLI" };
+
+/** The name of a place inside a sentence. */
+export function placeText(p: Place): string {
+  return PLACE[p];
+}
+
+/** "1 session" or "2 sessions". */
+export function countSessions(n: number): string {
+  return n === 1 ? "1 session" : `${n} sessions`;
+}
+
+/** What a switch of the desktop app does, in the review. */
+export const desktopSwitchText = "The desktop app quits and opens again. Tasks that run in it stop.";
+
+/** Above the list of claude sessions that must quit before the CLI can change. `wait`: only the user can
+ * quit them (Windows). */
+export function sessionsText(n: number, wait: boolean): string {
+  const these = n === 1 ? "this claude session" : "these claude sessions";
+  if (wait) return `Type /exit in ${these} first. The list updates by itself.`;
+  const start = n === 1 ? "This claude session quits" : "These claude sessions quit";
+  return `${start} first, so none can write its old login back. Work in progress stops, the conversations stay.`;
+}
+
+/** The button that confirms a switch or a sign-in: `verb` alone, or with the sessions that quit first. */
+export function confirmLabel(verb: string, sessions: number, wait: boolean): string {
+  if (sessions === 0) return verb;
+  return wait ? `Waiting for ${countSessions(sessions)}` : `Quit ${countSessions(sessions)} and ${verb.toLowerCase()}`;
+}
+
+/** Step 1 of a sign-in: what saving the login in use and signing out does. */
+export function signOutHereText(place: Place, store: string | undefined): string {
+  return place === "desktop"
+    ? "The desktop app quits and opens signed out. Tasks that run in it stop."
+    : `Only on this computer. The saved CLI login keeps working, in ${cliStoreText(store)}.`;
+}
+
+export const noLogoutText = "Do not use /logout. It ends the login on the server, and the saved copy stops working too.";
+
+/** The line above the commands that open quit claude sessions again. */
+export function reopenText(commands: string[]): string {
+  return commands.every((c) => c.startsWith("cd ")) ? "Open the conversations again:" : "Open the conversations again, in the folder of each one:";
+}
+
+/** Why another account is a better choice for a place now. */
+export function suggestionText(x: Suggestion, from: string, to: string): string {
+  return x.used === null
+    ? `${from} is at its limit in the ${PLACE[x.place]}. ${to} is on no limit that the app knows of.`
+    : `${from} is at its limit, or close to it, in the ${PLACE[x.place]}. ${to} has the most room, ${Math.round(x.used)}% used.`;
+}
 
 /** The result of a switch in one place, in one sentence without a period. */
 export function resultTitle(x: SwitchItem, name: string): string {
@@ -72,15 +122,15 @@ export function syncPrompt(s: Status, r: SyncResult): ConfirmText {
   const first = s.settings.syncConfirmed ? "" : "This is your first sync. Check the numbers.\n\n";
   return {
     title: `Sync ${r.changes} sessions between your accounts?`,
-    text: first + lines + "\n\nA backup is made first. Claude quits during the sync and opens again. Accounts that are not marked as mine are not touched.",
+    text: first + lines + "\n\nA backup is made first. The desktop app quits during the sync and opens again. Accounts that are not marked as mine are not touched.",
     ok: "Sync",
   };
 }
 
 export function forgetConfirm(a: Account): ConfirmText {
   return {
-    title: `Forget the saved login of ${accountTitle(a)}?`,
-    text: "Its sessions stay. To switch to this account again, you must sign in once more.",
+    title: `Forget the desktop login of ${accountTitle(a)}?`,
+    text: "Its sessions and its CLI login stay. To switch the desktop app to this account again, you must sign in once more.",
     ok: "Forget",
   };
 }
@@ -93,7 +143,7 @@ export function canRemove(a: Account): boolean {
 /** Why `a` cannot be removed now, or null when it can. `status` is null before the first refresh. */
 export function removeRefusal(status: Status | null, a: Account): string | null {
   if (!status) return "The app has not read the accounts yet. Try again in a moment.";
-  if (a.current) return "You cannot remove the current account. Switch to another account first.";
+  if (a.current) return "The desktop app uses this account. Switch the desktop app to another account first.";
   return canRemove(a) ? null : "The CLI uses this account. Switch the CLI to another account first.";
 }
 
@@ -101,10 +151,10 @@ export function removeConfirmation(a: Account): ConfirmText {
   return {
     title: `Remove ${accountTitle(a)}?`,
     text:
-      "The app deletes the saved login, the saved CLI login, the name and the settings of this account. " +
+      "The app deletes the saved desktop login, the saved CLI login, the name and the settings of this account. " +
       "Sync no longer uses it. Its sessions move into the backups. " +
       `To get them back, restore "Removed account ${a.id.slice(0, 8)}" in Backups.\n\n` +
-      "The account comes back only when you sign in to it again in Claude or the CLI.",
+      "The account comes back only when you sign in to it again in the desktop app or the CLI.",
     ok: "Remove",
   };
 }
@@ -113,8 +163,8 @@ export function restoreConfirm(b: BackupInfo): ConfirmText {
   return {
     title: `Restore the backup ${backupTitle(b)}?`,
     text: b.kind === "removed"
-      ? "The sessions of the removed account come back. Newer session files stay. Other accounts do not change. The account comes back as not mine and without a saved login."
-      : "The session lists of all accounts go back to this backup. The current state is backed up first, so you can undo this. Claude quits and opens again.",
+      ? "The sessions of the removed account come back. Newer session files stay. Other accounts do not change. The account comes back as not mine and without a saved desktop login."
+      : "The session lists of all accounts go back to this backup. The current state is backed up first, so you can undo this. The desktop app quits and opens again.",
     ok: "Restore",
   };
 }
@@ -170,11 +220,11 @@ export function recoverMessage(json: Record<string, unknown>): string | null {
   }
   switch (json.action) {
     case "rolled back":
-      return `A switch stopped in the middle (after ${step}). Your previous login is back.`;
+      return `A switch stopped in the middle (after ${step}). The previous desktop login is back.`;
     case "finished":
       return `A switch stopped in the middle (after ${step}). It is now finished.`;
     default:
-      return "A switch stopped before it changed anything. Claude is unchanged.";
+      return "A switch stopped before it changed anything. The desktop app is unchanged.";
   }
 }
 

@@ -12,6 +12,7 @@ import {
   uninstallConfirm,
 } from "~/core/copy";
 import { ConfirmDialog, PromptDialog } from "~/components/Dialog";
+import { hasChoice } from "~/core/logic";
 import { MainView } from "./views/MainView";
 import { SettingsView } from "./views/SettingsView";
 import { SignInSheet } from "./views/SignInSheet";
@@ -191,9 +192,9 @@ export default function App() {
   const running = s.flow?.kind === "run";
   const { setView } = ui;
   useEffect(() => {
-    if (running || choice.desktop !== undefined || choice.cli !== undefined) setView("main");
+    if (running || hasChoice(choice)) setView("main");
   }, [running, choice, setView]);
-  const switching = s.flow !== null || choice.desktop !== undefined || choice.cli !== undefined;
+  const switching = s.flow !== null || hasChoice(choice);
 
   return (
     <div className="h-full min-h-[560px] min-w-[860px] bg-canvas text-ink">

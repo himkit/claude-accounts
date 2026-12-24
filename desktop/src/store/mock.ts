@@ -119,7 +119,8 @@ const dialog = q.get("dialog");
 
 function demoEngine(): Engine {
   const st = structuredClone(DEMO_STATUS);
-  let sessions = [...DEMO_SESSIONS];
+  // Windows does not tell the folder of another process.
+  let sessions = DEMO_SESSIONS.map((x) => (windows ? { ...x, cwd: "", app: "Windows Terminal" } : x));
   /** The account the pretend user signs in to next, for each place. */
   const next: Record<"desktop" | "cli", number> = { desktop: 0, cli: 0 };
   if (scene === "empty") Object.assign(st, { accounts: [], paused: [], current: "", signedIn: false, cliCurrent: "" });

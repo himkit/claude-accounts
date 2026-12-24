@@ -6,6 +6,7 @@
 // Everything that changes files goes through the engine; the store only runs engine commands
 // and applies their results: perform → refresh → recover → run.
 
+import type { Place, SignInFlow, SwitchChoice, SwitchFlow } from "~/core/flow";
 import type {
   Account,
   BackupInfo,
@@ -15,12 +16,8 @@ import type {
   EngineResult,
   LiveRowState,
   PausedSession,
-  Place,
   ShortcutKey,
-  SignInFlow,
   Status,
-  SwitchChoice,
-  SwitchFlow,
   SyncResult,
   UpdateInfo,
 } from "~/core/types";

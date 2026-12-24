@@ -4,6 +4,7 @@ import { useAppStore } from "~/store";
 import { useUiStore } from "~/store/ui";
 import { Toggle } from "~/components/controls";
 import { clampBackupKeep } from "~/core/logic";
+import { Button } from "~/components/ui";
 
 /** Format the backup's modified time the way the list does: relative. */
 function modifiedLine(modified: number): string {
@@ -56,22 +57,18 @@ export function BackupsTab() {
           A restore backs up the current state first, so you can undo it.
         </p>
         <div className="flex shrink-0 gap-1.5">
-        <button
-          type="button"
+        <Button
           disabled={!st?.paths}
           onClick={() => void s.openFolder("backups")}
-          className="ds-btn"
         >
           <FolderOpen size={14} /> Open folder
-        </button>
-        <button
-          type="button"
+        </Button>
+        <Button
           disabled={busy}
           onClick={() => void s.backup().then(() => s.loadBackups())}
-          className="ds-btn"
         >
           <Archive size={14} /> Back up now
-        </button>
+        </Button>
         </div>
       </div>
       {s.backups.length === 0 ? (
@@ -91,14 +88,12 @@ export function BackupsTab() {
                   {b.sessions} sessions · {modifiedLine(b.modified)}
                 </p>
               </div>
-              <button
-                type="button"
+              <Button
                 disabled={busy}
                 onClick={() => ui.openDialog({ kind: "restore", name: b.name })}
-                className="ds-btn"
               >
                 Restore
-              </button>
+              </Button>
             </li>
           ))}
         </ul>

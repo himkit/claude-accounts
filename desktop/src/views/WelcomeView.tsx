@@ -6,6 +6,7 @@ import { useUiStore } from "~/store/ui";
 import { accountTitle } from "~/core/format";
 import { Avatar } from "~/components/Avatar";
 import { Toggle } from "~/components/controls";
+import { Button } from "~/components/ui";
 
 function Point({ icon: Icon, text }: { icon: typeof KeyRound; text: string }) {
   return (
@@ -78,7 +79,7 @@ export function WelcomeView({ onDone }: { onDone: () => void }) {
                     <div className="min-w-0 flex-1">
                       <p className="truncate text-[13px] font-medium text-ink">{accountTitle(a)}</p>
                       <p className="text-[11px] text-secondary">
-                        {a.sessions} sessions · {a.savedLogin ? "login saved" : "no saved login"}
+                        {a.sessions} sessions · {a.savedLogin ? "desktop login saved" : "no desktop login"}
                       </p>
                     </div>
                     <button
@@ -98,13 +99,11 @@ export function WelcomeView({ onDone }: { onDone: () => void }) {
                   </div>
                 ))}
               </div>
-              <button
-                type="button"
+              <div className="mt-3"><Button
                 onClick={() => void s.openSignIn("desktop")}
-                className="ds-btn mt-3"
               >
                 <UserPlus size={14} /> Add account…
-              </button>
+              </Button></div>
             </div>
           )}
           {page === 2 && (
@@ -137,25 +136,21 @@ export function WelcomeView({ onDone }: { onDone: () => void }) {
         </div>
         <div className="flex items-center border-t border-line px-4 py-3">
           {page > 0 ? (
-            <button
-              type="button"
+            <Button
               onClick={() => setPage(page - 1)}
-              className="ds-btn"
             >
               Back
-            </button>
+            </Button>
           ) : (
             <span />
           )}
           <span className="flex-1" />
-          <button
-            type="button"
+          <Button
             onClick={() => (page < 2 ? setPage(page + 1) : finish())}
-            className="ds-btn"
-            data-kind="primary"
+            kind="primary"
           >
             {page < 2 ? "Continue" : "Done"}
-          </button>
+          </Button>
         </div>
       </div>
     </div>

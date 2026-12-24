@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Check, Copy, FileText, FolderOpen } from "lucide-react";
 import { useAppStore } from "~/store";
+import { Button } from "~/components/ui";
 
 function FolderRow({ label, path }: { label: string; path: string }) {
   const [copied, setCopied] = useState(false);
@@ -53,21 +54,17 @@ export function AdvancedTab() {
         </p>
       )}
       <div className="mt-3 flex gap-1.5">
-        <button
-          type="button"
+        <Button
           disabled={!paths}
           onClick={() => void s.openFolder("base")}
-          className="ds-btn"
         >
           <FolderOpen size={14} /> Show saved logins
-        </button>
-        <button
-          type="button"
+        </Button>
+        <Button
           onClick={() => void s.openLog()}
-          className="ds-btn"
         >
           <FileText size={14} /> Open log
-        </button>
+        </Button>
       </div>
 
       <h3 className="mt-5 text-[12px] font-semibold uppercase tracking-wide text-secondary">
@@ -108,14 +105,12 @@ export function AdvancedTab() {
         <p className="text-[13px] text-ink">
           {st?.pendingRecovery ? "A switch stopped in the middle." : "No unfinished switch."}
         </p>
-        <button
-          type="button"
+        <Button
           disabled={!st?.pendingRecovery || s.busy !== null}
           onClick={() => void s.recover()}
-          className="ds-btn"
         >
           Recover now
-        </button>
+        </Button>
       </div>
     </div>
   );

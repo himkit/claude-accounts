@@ -3,6 +3,7 @@ import { Check, Download, Star } from "lucide-react";
 import { useAppStore } from "~/store";
 import { useUiStore } from "~/store/ui";
 import { openExternal } from "~/views/external";
+import { Button } from "~/components/ui";
 
 const REPO = "https://github.com/himkit/claude-accounts";
 const RELEASES = "https://github.com/himkit/claude-accounts/releases";
@@ -21,24 +22,20 @@ export function AboutTab() {
         Claude Accounts {s.appVersion} · {s.platform}
       </p>
       <div className="mt-3 flex flex-wrap items-center gap-1.5">
-        <button
-          type="button"
+        <Button
           disabled={busy}
           onClick={() => void s.checkForUpdate()}
-          className="ds-btn"
         >
           Check for updates
-        </button>
+        </Button>
         {u?.available && u.latest && (
-          <button
-            type="button"
+          <Button
             disabled={busy}
             onClick={() => ui.openDialog({ kind: "installUpdate" })}
-            className="ds-btn"
-            data-kind="primary"
+            kind="primary"
           >
             <Download size={14} /> Install {u.latest}
-          </button>
+          </Button>
         )}
       </div>
       {u && !u.available && (
@@ -47,26 +44,22 @@ export function AboutTab() {
         </p>
       )}
       <div className="mt-3 flex flex-wrap items-center gap-1.5">
-        <button
-          type="button"
+        <Button
           onClick={() =>
             void s.copyDebugReport().then((m) => {
               setReportMsg(m);
               setTimeout(() => setReportMsg(null), 4000);
             })
           }
-          className="ds-btn"
         >
           Copy debug report
-        </button>
-        <button
-          type="button"
+        </Button>
+        <Button
           onClick={() => ui.openDialog({ kind: "uninstall" })}
-          className="ds-btn"
           style={{ color: "var(--err)" }}
         >
           Uninstall…
-        </button>
+        </Button>
       </div>
       {reportMsg && (
         <p className="mt-1.5 flex items-center gap-1 text-[12px] text-secondary" role="status">

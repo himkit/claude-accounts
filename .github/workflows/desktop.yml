@@ -58,6 +58,9 @@ jobs:
       - name: JS tests
         working-directory: desktop
         run: npm test
+      - name: Color contrast
+        working-directory: desktop
+        run: node scripts/check-contrast.mjs
       - name: JS build
         working-directory: desktop
         run: npm run build

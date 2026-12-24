@@ -29,6 +29,7 @@
   --color-warn: var(--warn);
   --color-err: var(--err);
   --color-info: var(--info);
+  --color-scrim: var(--scrim);
 }
 
 /* ---- neutral (default): system blue, gray surfaces ---- */
@@ -53,6 +54,13 @@
   --bar-high: #c06a00;
   --bar-critical: #ff453a;
   --danger: #d7373f; /* fill of a destructive button, with white text; the same in every theme */
+  /* The same rule in every theme, from the colors above. */
+  --on-fill: #ffffff; /* text on --accent and --danger */
+  --control: color-mix(in srgb, var(--ink) 55%, var(--surface)); /* border of a choice: >= 3:1 on the surface */
+  --hover: color-mix(in srgb, var(--ink) 6%, var(--surface));
+  --accent-hover: color-mix(in srgb, #000000 12%, var(--accent));
+  --danger-hover: color-mix(in srgb, #000000 12%, var(--danger));
+  --scrim: rgba(0, 0, 0, 0.3); /* behind a dialog or a sheet */
   --switch-off: #76767c;
   --ok: #1f7a33;
   --warn: #9a5b00;
@@ -71,7 +79,7 @@
     --secondary: #a7a7ad;
     --faint: #96969e;
     --line: rgba(255, 255, 255, 0.14);
-    --accent: #006fdc;
+    --accent: #0673dd;
     --accent-ink: #7ab8ff;
     --tonal-bg: rgba(0, 111, 220, 0.25);
     --tonal-border: rgba(0, 111, 220, 0.55);
@@ -125,7 +133,7 @@
   --secondary: #a7a7ad;
   --faint: #96969e;
   --line: rgba(255, 255, 255, 0.14);
-  --accent: #006fdc;
+  --accent: #0673dd;
   --accent-ink: #7ab8ff;
   --tonal-bg: rgba(0, 111, 220, 0.25);
   --tonal-border: rgba(0, 111, 220, 0.55);
@@ -180,7 +188,7 @@
     --secondary: #b8b2a4;
     --faint: #a39d8e;
     --line: rgba(245, 241, 232, 0.16);
-    --accent: #a9502f;
+    --accent: #af5b3d;
     --accent-ink: #f0a583;
     --tonal-bg: rgba(169, 80, 47, 0.25);
     --tonal-border: rgba(169, 80, 47, 0.55);
@@ -192,7 +200,7 @@
     --switch-off: #4a453c;
     --ok: #7bc79a;
     --warn: #e8b23f;
-    --err: #e0685c;
+    --err: #e16d61;
     --info: #8fb4f5;
     --shadow: 0 12px 32px rgba(0, 0, 0, 0.5);
   }
@@ -208,7 +216,7 @@
   --secondary: #b8b2a4;
   --faint: #a39d8e;
   --line: rgba(245, 241, 232, 0.16);
-  --accent: #a9502f;
+  --accent: #af5b3d;
   --accent-ink: #f0a583;
   --tonal-bg: rgba(169, 80, 47, 0.25);
   --tonal-border: rgba(169, 80, 47, 0.55);
@@ -220,7 +228,7 @@
   --switch-off: #4a453c;
   --ok: #7bc79a;
   --warn: #e8b23f;
-  --err: #e0685c;
+  --err: #e16d61;
   --info: #8fb4f5;
   --shadow: 0 12px 32px rgba(0, 0, 0, 0.5);
 }

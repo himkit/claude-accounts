@@ -268,7 +268,7 @@ describe("refresh and recover", () => {
     await p;
     expect(s(h).busy).toBeNull();
     expect(s(h).banner?.kind).toBe("warning");
-    expect(s(h).banner?.text).toContain("previous login is back");
+    expect(s(h).banner?.text).toContain("previous desktop login is back");
     expect(parseCalls(h.calls, "recover").length).toBe(1);
     expect(parseCalls(h.calls, "status").length).toBe(2);
   });
@@ -424,7 +424,7 @@ describe("switch flow", () => {
     expect(s(h2).choice).toEqual({});
     expect(h2.sent).toContainEqual({
       title: "No other account",
-      body: "Save the login of another account first. Then the shortcut can switch to it.",
+      body: "Save the desktop login of another account first. Then the shortcut can switch the desktop app to it.",
     });
   });
 });
@@ -849,7 +849,7 @@ describe("accounts, backups and settings actions", () => {
     await s(h).refresh();
     await s(h).remove(s(h).account(A)!);
     expect(s(h).banner?.kind).toBe("info");
-    expect(s(h).banner?.text).toContain("cannot remove the current account");
+    expect(s(h).banner?.text).toContain("The desktop app uses this account");
     expect(parseCalls(h.calls, "remove").length).toBe(0);
 
     h.responses.set(`remove ${B}`, { ok: true, output: JSON.stringify({ backup: "removed-bbbb2222" }) });
@@ -1312,6 +1312,7 @@ describe("claude CLI logins", () => {
     expect(s(h).sessions).toEqual([]);
     await s(h).startSwitch();
     expect(ran(h)).toEqual([`cli switch ${B}`]);
+    expect((s(h).flow as { quit: object[] }).quit).toEqual(sessions); // the user can open them again
   });
 
   it("a session that does not quit stops the whole switch; the ones that quit are kept for the resume commands", async () => {
