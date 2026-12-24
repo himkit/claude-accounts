@@ -25,7 +25,7 @@ export function AboutTab() {
           type="button"
           disabled={busy}
           onClick={() => void s.checkForUpdate()}
-          className="rounded-md border border-line bg-surface px-2.5 py-1 text-[12px] text-ink hover:bg-wash disabled:opacity-45"
+          className="ds-btn"
         >
           Check for updates
         </button>
@@ -34,8 +34,8 @@ export function AboutTab() {
             type="button"
             disabled={busy}
             onClick={() => ui.openDialog({ kind: "installUpdate" })}
-            className="flex items-center gap-1.5 rounded-md px-2.5 py-1 text-[12px] font-medium text-white disabled:opacity-60"
-            style={{ background: "var(--accent)" }}
+            className="ds-btn"
+            data-kind="primary"
           >
             <Download size={14} /> Install {u.latest}
           </button>
@@ -55,14 +55,14 @@ export function AboutTab() {
               setTimeout(() => setReportMsg(null), 4000);
             })
           }
-          className="rounded-md border border-line bg-surface px-2.5 py-1 text-[12px] text-ink hover:bg-wash"
+          className="ds-btn"
         >
           Copy debug report
         </button>
         <button
           type="button"
           onClick={() => ui.openDialog({ kind: "uninstall" })}
-          className="rounded-md border border-line bg-surface px-2.5 py-1 text-[12px] hover:bg-wash"
+          className="ds-btn"
           style={{ color: "var(--err)" }}
         >
           Uninstall…
@@ -96,10 +96,10 @@ export function AboutTab() {
           Show the guide
         </button>
       </div>
-      <p className="mt-4 text-[12px] text-faint">
+      <p className="mt-4 text-[12px] text-secondary">
         Free and open source. Unofficial. Not made by or affiliated with Anthropic.
       </p>
-      <p className="mt-1 text-[12px] text-faint">
+      <p className="mt-1 text-[12px] text-secondary">
         <button
           type="button"
           onClick={() => openExternal(REPO)}

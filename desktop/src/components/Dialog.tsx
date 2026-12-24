@@ -68,7 +68,7 @@ export function ConfirmDialog({
             ref={cancelRef}
             type="button"
             onClick={onCancel}
-            className="rounded-md border border-line bg-surface px-3.5 py-1.5 text-[13px] text-ink hover:bg-wash"
+            className="ds-btn"
           >
             Cancel
           </button>
@@ -76,10 +76,8 @@ export function ConfirmDialog({
             type="button"
             disabled={busy}
             onClick={onOk}
-            className="rounded-md px-3.5 py-1.5 text-[13px] font-medium text-white disabled:opacity-60"
-            style={{
-              background: destructive ? "var(--bar-critical)" : "var(--accent)",
-            }}
+            className="ds-btn"
+            data-kind={destructive ? "danger" : "primary"}
           >
             {ok}
           </button>
@@ -160,14 +158,14 @@ export function PromptDialog({
             <button
               type="button"
               onClick={onCancel}
-              className="rounded-md border border-line bg-surface px-3.5 py-1.5 text-[13px] text-ink hover:bg-wash"
+              className="ds-btn"
             >
               Cancel
             </button>
             <button
               type="submit"
-              className="rounded-md px-3.5 py-1.5 text-[13px] font-medium text-white"
-              style={{ background: "var(--accent)" }}
+              className="ds-btn"
+              data-kind="primary"
             >
               {ok}
             </button>

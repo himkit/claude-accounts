@@ -12,29 +12,21 @@ import type {
   BackupInfo,
   Banner,
   CachedUsage,
-  CliSession,
   EngineResult,
   LiveAccountUsage,
   PausedSession,
   ShortcutKey,
   Status,
-  SwitchTarget,
   SyncResult,
   UpdateInfo,
 } from "~/core/types";
 import {
-  addAccountBanner,
   backupTitle as backupTitleText,
   canRemove as canRemoveRule,
   noOwnedBanner,
-  noSignInBanner,
   nothingToSyncBanner,
   recoverMessage,
   removeRefusal,
-  resumeText,
-  sessionsStayedText,
-  signInResult,
-  signInToSaveBanner,
   syncPrompt as syncPromptRule,
 } from "~/core/copy";
 import { accountTitle } from "~/core/format";
@@ -42,7 +34,6 @@ import { createEngine, type Engine } from "~/core/engine";
 import {
   account as accountRule,
   currentAccount,
-  emphasizedSwitchId as emphasizedSwitchIdRule,
   hiddenCount as hiddenCountRule,
   isPinned as isPinnedRule,
   liveState as liveStateRule,
@@ -53,19 +44,14 @@ import {
   orderAfterMove,
   ownedAccounts,
   panelOrder,
-  pausedSubtitle as pausedSubtitleRule,
   resetLine as resetLineRule,
-  resumeCommands,
-  sessionLine,
-  switchChoices as switchChoicesRule,
+  suggestion as suggestionRule,
   wrongAccountHint as wrongAccountHintRule,
   reportArguments,
 } from "~/core/logic";
 import {
   engineJson,
   parseBackups,
-  parseCliQuit,
-  parseCliSessions,
   parseRecover,
   parseStatus,
   parseSyncResult,
@@ -76,6 +62,7 @@ import { createNotifier, type AppNotifier } from "~/core/notifier";
 import { createShortcuts, type Shortcuts, type ShortcutHandlers } from "~/core/shortcuts";
 import { isRelease, releaseURL, repoURL, shouldAskForStar, whatsNew } from "~/core/promotion";
 import type { AppStore, Platform, UseAppStore } from "./contract";
+import { createFlows } from "./flows";
 
 const TICK_MS = 5 * 60 * 1000;
 
@@ -150,7 +137,7 @@ export function createAppStore(deps: AppStoreDeps): StateCreator<AppStore, [], [
 
     type Derived = Pick<
       AppStore,
-      "accounts" | "visibleAccounts" | "hiddenCount" | "current" | "wrongAccountHint" | "emphasizedSwitchId"
+      "accounts" | "visibleAccounts" | "hiddenCount" | "current" | "wrongAccountHint" | "suggestion"
     >;
     const derivedFor = (status: Status | null, showHidden: boolean, liveCache: Record<string, CachedUsage>): Derived => ({
       accounts: status ? panelOrder(status, true) : [],
@@ -158,9 +145,7 @@ export function createAppStore(deps: AppStoreDeps): StateCreator<AppStore, [], [
       hiddenCount: status ? hiddenCountRule(status) : 0,
       current: status ? currentAccount(status) : null,
       wrongAccountHint: status ? wrongAccountHintRule(status) : null,
-      emphasizedSwitchId: status
-        ? emphasizedSwitchIdRule(status, showHidden, liveCache, nowSec(), deps.timeZone)
-        : null,
+      suggestion: status ? suggestionRule(status, showHidden, liveCache, nowSec()) : null,
     });
 
     const update = (patch: Partial<AppStore> | ((s: AppStore) => Partial<AppStore>)): void => {
@@ -202,44 +187,6 @@ export function createAppStore(deps: AppStoreDeps): StateCreator<AppStore, [], [
       }
     }
 
-    /** The claude sessions in terminals and editors; [] also when the engine cannot list them. */
-    async function cliSessions(): Promise<CliSession[]> {
-      const r = await get().run(["cli", "sessions"]);
-      if (!r.ok) return [];
-      try {
-        return parseCliSessions(r.output);
-      } catch {
-        return [];
-      }
-    }
-
-    /** Before a CLI switch: quit the claude sessions in terminals (the engine sends SIGTERM and waits up
-     * to 5 s), so none can write its old login back. The dialog listed `shown`; a session that started
-     * since then is not quit without asking (the engine then refuses the switch). Returns the quit
-     * sessions, or null when one did not quit (the banner says which). */
-    async function quitCliSessions(shown: CliSession[]): Promise<CliSession[] | null> {
-      if (shown.length === 0) return [];
-      update({ busy: "Quitting claude sessions…", banner: null });
-      const r = await get().run(["cli", "quit-sessions"]);
-      update({ busy: null });
-      let q;
-      try {
-        q = r.ok ? parseCliQuit(r.output) : null;
-      } catch {
-        q = null;
-      }
-      if (!q) {
-        update({ banner: { kind: "error", text: r.output } });
-        return null;
-      }
-      if (!q.ok) {
-        update({ banner: { kind: "error", text: sessionsStayedText(q.stillRunning, q.stillRunning.map(sessionLine)) } });
-        await get().refresh();
-        return null;
-      }
-      return q.quit;
-    }
-
     function recordSuccessfulSwitch(): void {
       const n = prefs.getSuccessfulSwitches() + 1;
       prefs.setSuccessfulSwitches(n);
@@ -270,27 +217,6 @@ export function createAppStore(deps: AppStoreDeps): StateCreator<AppStore, [], [
         return `${home ?? "~"}/.local/share/claude-account-switcher/switch.log`;
       }
       return `${home ?? "~"}/Library/Application Support/Claude Account Switcher/switch.log`;
-    }
-
-    async function waitForSignIn(a: Account): Promise<void> {
-      const end = nowSec() + 15 * 60;
-      while (nowSec() < end) {
-        await sleep(3000);
-        const r = await get().run(["save-login", a.id]);
-        if (!r.ok) {
-          update({ banner: { kind: "error", text: r.output } });
-          return;
-        }
-        const b = signInResult(engineJson(r.output), a);
-        if (b) {
-          update({ banner: b });
-          await get().refresh();
-          if (b.kind === "success") notifier.say("Login saved", b.text);
-          else if (b.kind === "warning") notifier.say("Other account", b.text);
-          return;
-        }
-      }
-      update({ banner: noSignInBanner(a) });
     }
 
     /** Finish or roll back a switch that stopped in the middle (for example, the computer lost power). */
@@ -343,9 +269,10 @@ export function createAppStore(deps: AppStoreDeps): StateCreator<AppStore, [], [
       update: null,
       liveCache: initialLiveCache,
       liveUsageProblem: null,
-      pendingSwitch: null,
-      pendingTarget: "desktop",
-      pendingSessions: [],
+      choice: {},
+      sessions: [],
+      flow: null,
+      signIn: null,
       syncPreview: null,
       launchAtLogin: false,
       keepRunning: initialKeepRunning,
@@ -381,16 +308,7 @@ export function createAppStore(deps: AppStoreDeps): StateCreator<AppStore, [], [
         const s = get().status;
         return s ? resetLineRule(s, id, nowSec(), deps.timeZone) : null;
       },
-      pausedSubtitle: (p) => {
-        const s = get().status;
-        if (!s) return `Limit reached · ${p.account.slice(0, 8)}`;
-        return pausedSubtitleRule(s, p, nowSec(), deps.timeZone);
-      },
       canRemove: (a) => canRemoveRule(a),
-      switchChoices: (a) => {
-        const s = get().status;
-        return s ? switchChoicesRule(s, a) : { primary: null, enabled: [] };
-      },
       backupTitle: (b) => backupTitleText(b),
       syncPrompt: () => {
         const s = get().status;
@@ -566,70 +484,11 @@ export function createAppStore(deps: AppStoreDeps): StateCreator<AppStore, [], [
         void openUrlSafe(repoURL);
       },
 
-      async requestSwitch(a: Account, target?: SwitchTarget): Promise<void> {
-        const t = target ?? get().switchChoices(a).primary ?? "desktop";
-        const sessions = t === "desktop" ? [] : await cliSessions();
-        update({ pendingSwitch: a, pendingTarget: t, pendingSessions: sessions });
-      },
-
-      cancelSwitch(): void {
-        update({ pendingSwitch: null, pendingSessions: [] });
-      },
-
-      async confirmSwitch(): Promise<void> {
-        const a = get().pendingSwitch;
-        if (!a) return;
-        const target = get().pendingTarget;
-        const shown = get().pendingSessions;
-        update({ pendingSwitch: null, pendingSessions: [] });
-        let quit: CliSession[] = [];
-        if (target !== "desktop") {
-          const q = await quitCliSessions(shown);
-          if (q === null) return;
-          quit = q;
-        }
-        const resume = resumeText(quit, resumeCommands(quit));
-        if (target === "cli") {
-          const r = await get().perform("Switching the CLI…", ["cli", "switch", a.id]);
-          if (r == null) return;
-          const text = `The CLI now uses ${accountTitle(a)}.` + (quit.length === 0 ? " Start claude again in your terminals." : resume);
-          update({ banner: { kind: "success", text } });
-          notifier.say("CLI switched", `The CLI now uses ${accountTitle(a)}.`);
-          return;
-        }
-        const r = await get().perform(
-          `Switching to ${accountTitle(a)}… If Claude asks to confirm the quit, click Quit.`,
-          // --no-cli only where the engine would switch the CLI by itself (the cliOnSwitch setting)
-          ["switch", a.id, ...(target === "both" ? ["--cli"] : get().status?.settings.cliOnSwitch ? ["--no-cli"] : [])],
-        );
-        if (!r) return;
-        const shared = typeof r.shared === "number" ? r.shared : 0;
-        const cli = typeof r.cli === "string" ? r.cli : null;
-        const warnings = [
-          typeof r.warning === "string" ? r.warning : null,
-          cli === "kept" ? "The CLI did not switch: " + (typeof r.cliMessage === "string" ? r.cliMessage : "") : null,
-        ].filter((w): w is string => w !== null);
-        const warning = warnings.length > 0 ? warnings.join(" ") : null;
-        update({ busy: "Checking the login…" });
-        const v = await get().run(["verify", a.id]);
-        update({ busy: null });
-        await get().refresh();
-        const obj = engineJson(v.output);
-        if (obj.ok === true) {
-          recordSuccessfulSwitch();
-          const text = `Signed in as ${accountTitle(a)}.` + (cli === "switched" ? " The CLI uses it too." : "")
-            + (shared > 0 ? ` ${shared} sessions shared.` : "") + resume;
-          update({ banner: warning != null ? { kind: "warning", text: text + " " + warning } : { kind: "success", text } });
-          notifier.say("Switched account", text);
-        } else {
-          const text = typeof obj.message === "string" ? obj.message : v.output;
-          update({ banner: { kind: "error", text } });
-          notifier.say("Login expired", `${accountTitle(a)}: sign in again in Claude. The app saves the new login.`);
-        }
-      },
+      ...createFlows({ get, update, notifier, nowSec, sleep, recordSuccessfulSwitch }),
 
       async switchToNext(): Promise<void> {
-        if (get().busy != null || nextRunning) return;
+        // An open sign-in comes first: it can hold the only way back to the account from before.
+        if (get().busy != null || nextRunning || get().signIn !== null) return;
         nextRunning = true;
         try {
           await get().refresh();
@@ -643,24 +502,12 @@ export function createAppStore(deps: AppStoreDeps): StateCreator<AppStore, [], [
           try {
             await showWindow();
           } catch {
-            // The dialog can still render when the window is already visible.
+            // The choice can still show when the window is already visible.
           }
-          get().requestSwitch(next);
+          await get().choose("desktop", next.id);
         } finally {
           nextRunning = false;
         }
-      },
-
-      async addAccount(): Promise<void> {
-        const r = await get().perform("Saving your login…", ["add"]);
-        if (r != null) update({ banner: addAccountBanner });
-      },
-
-      async signInToSave(a: Account): Promise<void> {
-        const r = await get().perform("Saving your login…", ["add"]);
-        if (r == null) return;
-        update({ banner: signInToSaveBanner(a) });
-        await waitForSignIn(a);
       },
 
       async syncNow(): Promise<void> {
@@ -741,13 +588,6 @@ export function createAppStore(deps: AppStoreDeps): StateCreator<AppStore, [], [
 
       async forget(a: Account): Promise<void> {
         await get().perform("Saving…", ["forget", a.id]);
-      },
-
-      async cliAdd(): Promise<void> {
-        const r = await get().perform("Saving the CLI login…", ["cli", "add"]);
-        if (r == null) return;
-        const text = typeof r.message === "string" ? r.message : "Run claude and sign in with the other account (/login).";
-        update({ banner: { kind: "info", text } });
       },
 
       async cliForget(a: Account): Promise<void> {
@@ -905,6 +745,16 @@ export function createAppStore(deps: AppStoreDeps): StateCreator<AppStore, [], [
           update({ banner: { kind: "success", text: `The account ID of ${accountTitle(a)} is copied.` } });
         } catch (e) {
           update({ banner: { kind: "error", text: `Cannot copy the account ID: ${message(e)}` } });
+        }
+      },
+
+      async copyText(text: string): Promise<boolean> {
+        try {
+          if (deps.copyText) await deps.copyText(text);
+          return true;
+        } catch (e) {
+          update({ banner: { kind: "error", text: `Cannot copy: ${message(e)}` } });
+          return false;
         }
       },
     };

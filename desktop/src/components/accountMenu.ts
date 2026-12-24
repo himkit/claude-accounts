@@ -1,6 +1,5 @@
 import { removeRefusal } from "~/core/copy";
-import { needsSignInToSave } from "~/core/format";
-import { cliSaved, cliSupported, SWITCH_TARGET_TEXT } from "~/core/logic";
+import { cliCurrent, cliSaved, cliSupported } from "~/core/logic";
 import type { Account } from "~/core/types";
 import type { AppStore } from "~/store/contract";
 import type { DialogState } from "~/store/ui";
@@ -12,21 +11,19 @@ export function accountMenuItems(a: Account, s: AppStore, openDialog: (d: Dialog
   const pinned = s.isPinned(a);
   const refusal = removeRefusal(s.status, a);
   const cli = s.status !== null && cliSupported(s.status);
-  // With the CLI, the menu lets the user pick what to switch; the main button does `primary`.
-  const enabled = cli ? s.switchChoices(a).enabled : [];
-  const switchItems: MenuItem[] = enabled.length > 1
-    ? enabled.map((t) => ({ label: SWITCH_TARGET_TEXT[t].menu, onSelect: () => void s.requestSwitch(a, t) }))
-    : [];
   return [
-    ...switchItems,
     { label: "Rename…", onSelect: () => openDialog({ kind: "rename", id: a.id }) },
     { label: a.owned ? "Not mine" : "Mark as mine", onSelect: () => void s.setOwned(a, !a.owned) },
     { label: pinned ? "Unpin" : "Pin to top", onSelect: () => void s.setPinned(a, !pinned) },
-    ...(needsSignInToSave(a)
-      ? [{ label: "Sign in to save…", onSelect: () => openDialog({ kind: "signin", id: a.id }) }]
+    // Not for the account in use: the app saves that login by itself.
+    ...(!a.savedLogin && !a.current
+      ? [{ label: "Sign in…", onSelect: () => void s.openSignIn("desktop", a.id) }]
+      : []),
+    ...(cli && !cliSaved(a) && !cliCurrent(a)
+      ? [{ label: "Sign in to the CLI…", onSelect: () => void s.openSignIn("cli", a.id) }]
       : []),
     {
-      label: "Forget login…",
+      label: "Forget desktop login…",
       disabled: !a.savedLogin,
       disabledReason: "This account has no saved login.",
       onSelect: () => openDialog({ kind: "forget", id: a.id }),
@@ -41,8 +38,8 @@ export function accountMenuItems(a: Account, s: AppStore, openDialog: (d: Dialog
       : []),
     {
       label: a.hidden ? "Show in list" : "Hide from list",
-      disabled: a.current && !a.hidden,
-      disabledReason: "The current account always shows.",
+      disabled: (a.current || cliCurrent(a)) && !a.hidden,
+      disabledReason: "An account in use always shows.",
       onSelect: () => void s.setHidden(a, !a.hidden),
     },
     { label: "Copy account ID", onSelect: () => void s.copyAccountId(a) },

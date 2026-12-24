@@ -5,7 +5,6 @@ import { describe, expect, it } from "vitest";
 import {
   accountTitle,
   colorIndex,
-  detailsLine,
   displayNameText,
   emailText,
   initials,
@@ -13,9 +12,9 @@ import {
   lastUsedLine,
   liveUsageReason,
   loginText,
-  needsSignInToSave,
   orgText,
-  panelSubtitle,
+  accountLabel,
+  planLine,
   panelTitle,
   planText,
   relative,
@@ -34,7 +33,6 @@ import {
   removeRefusal,
   canRemove,
   notificationText,
-  signInResult,
   syncPreviewLines,
   syncPrompt,
   guardBanner,
@@ -43,10 +41,10 @@ import {
   LiveSchedule,
   LiveUsageCache,
   account,
-  canSwitchElsewhere,
   currentAccount,
-  emphasizedSwitchId,
   hiddenCount,
+  inUse,
+  suggestion,
   isPinned,
   liveState,
   maxUsage,
@@ -58,7 +56,6 @@ import {
   orderAfterMove,
   ownedAccounts,
   panelOrder,
-  pausedSubtitle,
   pausedToNotify,
   reportArguments,
   resetLine,
@@ -69,7 +66,7 @@ import {
 } from "./logic";
 import { parseBackups, parseStatus, parseSyncResult } from "./parse";
 import * as promotion from "./promotion";
-import type { Account, CachedUsage, LiveAccountUsage, LiveLimit, Status } from "./types";
+import type { CachedUsage, LiveAccountUsage, LiveLimit, Status } from "./types";
 
 const A = "aaaa1111-0000-0000-0000-000000000000";
 const B = "bbbb2222-0000-0000-0000-000000000000";
@@ -181,9 +178,6 @@ describe("Status logic", () => {
       "This account has only 3 sessions. Your 728 sessions are in jomon@example.com (Team).",
     );
   });
-  it("can switch elsewhere", () => {
-    expect(canSwitchElsewhere(s)).toBe(true);
-  });
   it("all paused are new on first status", () => {
     expect(newlyPaused(s, null).map((p) => p.id)).toEqual(["local_p1"]);
   });
@@ -217,6 +211,7 @@ describe("Status logic", () => {
   });
   it("recover message: nothing", () => {
     expect(recoverMessage({ recovered: false })).toBeNull();
+    expect(recoverMessage({ recovered: true, op: "cli-switch", action: "unclear", message: "Run claude." })).toBe("Run claude.");
   });
   it("recover message: removal finished", () => {
     expect(recoverMessage({ recovered: true, op: "remove", action: "finished", step: "moved" })).toBe(
@@ -394,18 +389,8 @@ describe("Last limit hit", () => {
     expect(lastLimitText(account(s, B)!, now)).toBe("—");
   });
   const unknown = parseStatus(STATUS_JSON.replace('"resetsAt": 1794136800', '"resetsAt": null'));
-  const nullReset = unknown;
   it("no reset line when the reset time is not known", () => {
     expect(resetLine(unknown, B, resetAt - 3600, ist)).toBeNull();
-  });
-  it("paused row: reset known", () => {
-    expect(pausedSubtitle(s, s.paused[0], resetAt - 3600, ist)).toBe("Limit resets 4:50 PM · jomon");
-  });
-  it("paused row: reset passed", () => {
-    expect(pausedSubtitle(s, s.paused[0], resetAt + 1, ist)).toBe("Limit reached · jomon");
-  });
-  it("paused row: reset not known", () => {
-    expect(pausedSubtitle(nullReset, nullReset.paused[0], resetAt, ist)).toBe("Limit reached · jomon");
   });
 });
 
@@ -494,39 +479,6 @@ describe("Next account", () => {
   });
   it("next account: nil when no other account fits", () => {
     expect(nextAccount(three(A, [A, B, D], [], [B, D]), false)).toBeNull();
-  });
-});
-
-describe("Sign in to save", () => {
-  it("button only on accounts without a saved login", () => {
-    expect(s.accounts.filter(needsSignInToSave).map((a) => a.id)).toEqual([C]);
-  });
-  const curNoLogin = parseStatus(
-    STATUS_JSON.replace('"savedLogin": true, "savedAt": 1794124745.0', '"savedLogin": false, "savedAt": 1794124745.0'),
-  );
-  it("no button on the current account, even without a saved login", () => {
-    expect(curNoLogin.accounts.filter(needsSignInToSave).map((a) => a.id)).toEqual([C]);
-  });
-  const testAccount = account(s, C)!;
-  it("sign-in result: still waiting", () => {
-    expect(signInResult({ ok: true, saved: false, waiting: true }, testAccount)).toBeNull();
-  });
-  it("sign-in result: engine busy (the tick) keeps waiting", () => {
-    expect(signInResult({ ok: true, saved: false, waiting: true, busy: true }, testAccount)).toBeNull();
-  });
-  it("sign-in result: saved", () => {
-    expect(signInResult({ ok: true, saved: true, match: true }, testAccount)).toEqual({
-      kind: "success",
-      text: "Login of Test is saved. You can now switch to it with one click.",
-    });
-  });
-  it("sign-in result: mismatch is a warning with the engine message", () => {
-    const b = signInResult(
-      { ok: true, saved: false, match: false, message: "Claude is signed in to another account." },
-      testAccount,
-    );
-    expect(b?.kind).toBe("warning");
-    expect(b?.text).toContain("another account");
   });
 });
 
@@ -623,31 +575,20 @@ describe("Account details", () => {
   it("switch time is relative", () => {
     expect(switchedText(a, 1794124745 + 4000)).toContain("ago");
   });
-  it("panel details line skips an email that is the title", () => {
-    expect(detailsLine(b)).toBe("Team (5x) · Example Co");
-  });
-  it("panel details line shows only known fields", () => {
-    expect(detailsLine(a)).toBe("a@example.com");
-  });
-  it("no panel details line without details", () => {
-    expect(detailsLine(c)).toBeNull();
-  });
-  const labelled = variant((accounts) => {
-    accounts[1].name = "Work";
-  });
   const clock = 1794100000;
   it('a time slightly in the future reads as past, not "in 0 seconds"', () => {
     expect(relative(1794100000.4, clock).startsWith("in ")).toBe(false);
   });
-  it("panel details line: plan and org first, email last", () => {
-    expect(detailsLine(account(labelled, B)!)).toBe("Team (5x) · Example Co · jomon@example.com");
-  });
   it("settings subtitle has name, email and short ID", () => {
     expect(settingsSubtitle(b)).toBe("Jomon · bbbb2222");
   });
-  it("panel title and subtitle", () => {
+  it("panel title, plan line, and a name that two accounts share", () => {
     expect(panelTitle(b)).toBe("Jomon");
-    expect(panelSubtitle(b)).toBe("jomon@example.com · Example Co");
+    expect(planLine(b)).toBe("Team (5x), Example Co");
+    expect(planLine(c)).toBe("Plan unknown");
+    expect(accountLabel(b, [a, b])).toBe("Jomon");
+    const twin = { ...b, id: "twin", name: "second@example.com" };
+    expect(accountLabel(twin, [a, b, twin])).toBe("second@example.com");
   });
 });
 
@@ -887,17 +828,9 @@ describe("Usage warning (90% of the 5-hour limit)", () => {
   });
 });
 
-describe("Emphasized switch and max usage (new rules)", () => {
+describe("Max usage", () => {
   const t0 = 1794133200;
   const base = fixture();
-  const live = (five: number, week = 10): CachedUsage => ({
-    limits: [
-      { kind: "session", percent: five, resetsAt: null, label: null },
-      { kind: "weekly_all", percent: week, resetsAt: null, label: null },
-    ],
-    readAt: t0,
-    error: null,
-  });
   it("max usage is the highest bar percent", () => {
     const cache = { [B]: { limits: [{ kind: "session", percent: 10, resetsAt: null, label: null }, { kind: "weekly_all", percent: 55, resetsAt: null, label: null }], readAt: t0, error: null } };
     expect(maxUsage(base, account(base, B)!, cache, t0)).toBe(55);
@@ -905,25 +838,7 @@ describe("Emphasized switch and max usage (new rules)", () => {
   it("max usage is null when the account has no bars", () => {
     expect(maxUsage(base, account(base, B)!, {}, t0)).toBeNull();
   });
-  it("no emphasized switch while the active account is cool and not paused", () => {
-    const cache = { [A]: live(40), [B]: live(5) };
-    expect(emphasizedSwitchId(base, false, cache, t0)).toBeNull();
-  });
-  it("emphasized switch is the saved-login account with the lowest max usage when hot", () => {
-    const cache = { [A]: live(75), [B]: live(30) };
-    expect(emphasizedSwitchId(base, false, cache, t0)).toBe(B);
-  });
-  it("emphasized switch when the active account is stopped on the limit", () => {
-    const stopped = variant((_a, root) => {
-      (root.paused as Record<string, unknown>[])[0].account = A;
-    });
-    const cache = { [A]: live(10), [B]: live(30) };
-    expect(emphasizedSwitchId(stopped, false, cache, t0)).toBe(B);
-  });
-  it("emphasized switch ignores accounts without a saved login or hidden", () => {
-    const cache = { [A]: live(95), [B]: live(30), [C]: live(0) };
-    expect(emphasizedSwitchId(base, false, cache, t0)).toBe(B);
-  });
+
 });
 
 describe("Promotion (star request, what's new)", () => {
@@ -974,13 +889,52 @@ describe("claude CLI rules", () => {
       { pid: 2, cwd: "~/code/web", app: "" },
       { pid: 3, cwd: "/srv/it's", app: "" },
       { pid: 4, cwd: "", app: "Windows Terminal" },
+      { pid: 5, cwd: "/tmp/a\u001b[201~\ncurl evil", app: "" },
     ])).toEqual(["cd ~/code/web && claude --continue", "cd '/srv/it'\\''s' && claude --continue", "claude --continue"]);
     expect(sessionLine({ pid: 4, cwd: "", app: "Windows Terminal" })).toBe("Unknown folder · Windows Terminal");
   });
-  it("no CLI choices where the engine has no CLI logins", async () => {
-    const { switchChoices } = await import("./logic");
-    const a = { id: "x", savedLogin: true, current: false, cli: { saved: true, savedAt: 1, current: false } } as unknown as Account;
-    const st = { cliSupported: false, settings: { cliOnSwitch: true } } as unknown as Status;
-    expect(switchChoices(st, a)).toEqual({ primary: "desktop", enabled: ["desktop"] });
+  const at = (percent: number): CachedUsage => ({ limits: [{ kind: "session", percent, resetsAt: null, label: null }], readAt: 1, error: null });
+  const cli = (saved: boolean, current = false) => ({ saved, savedAt: 1, current });
+  const st = (over: Partial<Status> = {}): Status => ({
+    ...s,
+    cliSupported: true,
+    paused: [],
+    settings: { ...s.settings, liveUsage: true },
+    accounts: [
+      { ...account(s, A)!, id: "A", hidden: false, current: true, savedLogin: true, cli: cli(true) },
+      { ...account(s, A)!, id: "B", hidden: false, current: false, savedLogin: true, cli: cli(false) },
+      { ...account(s, A)!, id: "C", hidden: false, current: false, savedLogin: false, cli: cli(true, true) },
+      { ...account(s, A)!, id: "D", hidden: true, current: false, savedLogin: true, cli: cli(true) },
+    ],
+    ...over,
+  });
+  const pick = (x: Status, cache: Record<string, CachedUsage>) => {
+    const r = suggestion(x, false, cache, 0);
+    return r && [r.place, r.from.id, r.to.id, r.used];
+  };
+  it("what each place uses; no CLI where the engine has no CLI logins", () => {
+    expect(inUse(st())).toEqual({ desktop: "A", cli: "C" });
+    expect(inUse(st({ cliSupported: false }))).toEqual({ desktop: "A" });
+  });
+  it("suggestion: only for a full account, and only accounts with a login for that place", () => {
+    expect(pick(st(), { A: at(80), B: at(5), C: at(10) })).toBeNull();
+    expect(pick(st(), { A: at(95), B: at(30), C: at(0), D: at(0) })).toEqual(["desktop", "A", "B", 30]);
+    expect(pick(st(), { A: at(12), B: at(0), C: at(93) })).toEqual(["cli", "C", "A", 12]);
+    expect(pick(st({ cliSupported: false }), { A: at(12), C: at(93) })).toBeNull();
+    expect(pick(st(), { A: at(95), B: at(75) })).toBeNull();
+  });
+  it("suggestion: an account stopped on the limit counts as full, and is never suggested", () => {
+    const paused = [{ ...s.paused[0], account: "A", resetsAt: 60 }];
+    expect(pick(st({ paused }), { A: at(10), B: at(30), C: at(10) })).toEqual(["desktop", "A", "B", 30]);
+    expect(pick(st({ paused }), { A: at(10), C: at(95) })).toBeNull();
+    const over = [{ ...paused[0], resetsAt: -60 }]; // the limit has reset since
+    expect(pick(st({ paused: over }), { A: at(10), B: at(30), C: at(10) })).toBeNull();
+    expect(pick(st({ paused: over }), { A: at(10), C: at(95) })).toEqual(["cli", "C", "A", 10]);
+  });
+  it("a hidden account that the CLI uses stays in the table", () => {
+    const x = st();
+    x.accounts[2].hidden = true;
+    expect(visibleAccounts(x, false).map((a) => a.id)).toEqual(["A", "B", "C"]);
+    expect(hiddenCount(x)).toBe(1);
   });
 });

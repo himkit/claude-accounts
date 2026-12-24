@@ -5,32 +5,24 @@
 // Frozen contract file: changes go through the orchestrator so both lanes see them.
 
 import { accountTitle, shortTitle } from "./format";
-import type { Account, BackupInfo, Banner, CliSession, Status, SwitchTarget, SyncResult } from "./types";
+import { sessionLine } from "./logic";
+import type { Account, BackupInfo, Banner, CliSession, Place, Status, SwitchItem, SyncResult } from "./types";
 import type { ConfirmText, Platform } from "~/store/contract";
 
-export function switchConfirm(a: Account, target: SwitchTarget = "desktop", sessions: CliSession[] = []): ConfirmText {
-  const quit = target !== "desktop" && sessions.length > 0;
-  const n = sessions.length === 1 ? "1 claude session" : `${sessions.length} claude sessions`;
-  const quitText = quit
-    ? `\n\n${n} in your terminals quit first, so none can write its old login back. Work in progress in them stops, for example a running build. The conversations are kept: open one again with claude --continue in its folder.`
-    : "";
-  if (target === "cli") {
-    return {
-      title: quit ? `Quit ${n}, then switch the CLI to ${accountTitle(a)}?` : `Switch the CLI to ${accountTitle(a)}?`,
-      text: "New claude sessions in your terminals use this account. The desktop app does not change." + quitText,
-      ok: quit ? "Quit and Switch" : "Switch CLI",
-    };
+const PLACE: Record<Place, string> = { desktop: "desktop app", cli: "CLI" };
+
+/** The result of a switch in one place, in one sentence without a period. */
+export function resultTitle(x: SwitchItem, name: string): string {
+  switch (x.state) {
+    case "done":
+      return `The ${PLACE[x.place]} now uses ${name}`;
+    case "signin":
+      return `${name} needs a new sign-in in the ${PLACE[x.place]}`;
+    case "failed":
+      return `The ${PLACE[x.place]} did not switch to ${name}`;
+    case "skipped":
+      return `The ${PLACE[x.place]} was not changed`;
   }
-  const both = target === "both";
-  return {
-    title: quit
-      ? `Quit ${n}, then switch the desktop app and the CLI to ${accountTitle(a)}?`
-      : both ? `Switch the desktop app and the CLI to ${accountTitle(a)}?` : `Switch to ${accountTitle(a)}?`,
-    text:
-      "Claude quits, loads the saved login of this account, and opens again. Your current login is saved first, so you can switch back at any time.\n\nRunning tasks in Claude stop. Finish them first." +
-      (both ? "\n\nThe claude CLI in your terminals switches too." : "") + quitText,
-    ok: quit ? "Quit and Switch" : "Switch",
-  };
 }
 
 /** Where saved CLI logins are kept, for the dialogs: the engine's `cliStore`. */
@@ -45,17 +37,6 @@ export function cliStoreText(store: string | undefined): string {
   }
 }
 
-export function cliAddConfirm(store?: string): ConfirmText {
-  return {
-    title: "Add a CLI login?",
-    text:
-      `The app saves the claude CLI login you use now (in ${cliStoreText(store)}), then signs the CLI out on this computer only.\n\n` +
-      "Then run claude in a terminal and sign in with the other account (/login). The app saves that login within 5 minutes.\n\n" +
-      "Do not use /logout in claude: it ends the login on the server, and its saved copy stops working too.",
-    ok: "Continue",
-  };
-}
-
 export function cliForgetConfirm(a: Account, store?: string): ConfirmText {
   return {
     title: `Forget the CLI login of ${accountTitle(a)}?`,
@@ -64,44 +45,10 @@ export function cliForgetConfirm(a: Account, store?: string): ConfirmText {
   };
 }
 
-/** " 2 claude sessions were quit. To open them again, run:\ncd … && claude --continue", or "". */
-export function resumeText(quit: CliSession[], commands: string[]): string {
-  if (quit.length === 0) return "";
-  const n = quit.length === 1 ? "1 claude session was" : `${quit.length} claude sessions were`;
-  return ` ${n} quit. To open them again, run:\n` + commands.join("\n");
-}
-
-/** The banner when a claude session did not quit, so the CLI did not switch. */
-export function sessionsStayedText(stuck: CliSession[], lines: string[]): string {
+/** Why the switch stopped: these claude sessions did not quit. */
+export function sessionsStayedText(stuck: CliSession[]): string {
   const left = stuck.length === 1 ? "1 claude session did not quit" : `${stuck.length} claude sessions did not quit`;
-  return `${left}, so the CLI did not switch: ${lines.join(", ")}. Quit it in its terminal (type /exit), then switch again.`;
-}
-
-export const addAccountConfirm: ConfirmText = {
-  title: "Add another account?",
-  text: "Claude quits, saves your current login, and opens signed out. Sign in with the other account. The app saves that login too, so you can switch with one click.",
-  ok: "Continue",
-};
-
-export function signInToSaveConfirm(a: Account): ConfirmText {
-  return {
-    title: `Sign in to ${accountTitle(a)}?`,
-    text: `Claude quits and opens signed out. Your login is saved first.\n\nThen sign in to ${accountTitle(a)} in Claude. The app saves that login and tells you.\n\nRunning tasks in Claude stop.`,
-    ok: "Continue",
-  };
-}
-
-export const addAccountBanner: Banner = {
-  kind: "info",
-  text: "Sign in to the new account in Claude. The app saves the login within 5 minutes, or when you switch.",
-};
-
-export function signInToSaveBanner(a: Account): Banner {
-  return { kind: "info", text: `Now sign in to ${accountTitle(a)} in Claude. The app waits for the sign-in.` };
-}
-
-export function noSignInBanner(a: Account): Banner {
-  return { kind: "info", text: `No sign-in to ${accountTitle(a)} in 15 minutes. Click Sign in to save to try again.` };
+  return `${left}: ${stuck.map(sessionLine).join(", ")}. Type /exit in its terminal, then try again.`;
 }
 
 export const noOwnedBanner: Banner = {
@@ -216,6 +163,7 @@ export function recoverMessage(json: Record<string, unknown>): string | null {
       : "A removal of an account stopped before it changed anything. The account is unchanged.";
   }
   if (json.op === "cli-switch") {
+    if (json.action === "unclear" && typeof json.message === "string") return json.message;
     return json.action === "finished"
       ? "A CLI switch stopped in the middle. It is now finished."
       : "A CLI switch stopped before it changed anything. The CLI is unchanged.";
@@ -228,15 +176,6 @@ export function recoverMessage(json: Record<string, unknown>): string | null {
     default:
       return "A switch stopped before it changed anything. Claude is unchanged.";
   }
-}
-
-/** Banner for the result of `claude-switch save-login <account>`, or null while Claude is not signed in yet. */
-export function signInResult(json: Record<string, unknown>, a: Account): Banner | null {
-  if (json.saved === true) return { kind: "success", text: `Login of ${accountTitle(a)} is saved. You can now switch to it with one click.` };
-  if (json.match === false) {
-    return { kind: "warning", text: (json.message as string) ?? `Claude is signed in to another account. The login of ${accountTitle(a)} was not saved.` };
-  }
-  return null;
 }
 
 /** Warning about the Claude version or login layout, or null when all is known. */

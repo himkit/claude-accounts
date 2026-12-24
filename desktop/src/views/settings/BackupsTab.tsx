@@ -60,7 +60,7 @@ export function BackupsTab() {
           type="button"
           disabled={!st?.paths}
           onClick={() => void s.openFolder("backups")}
-          className="flex shrink-0 items-center gap-1.5 rounded-md border border-line bg-surface px-2.5 py-1 text-[12px] text-ink hover:bg-wash disabled:opacity-45"
+          className="ds-btn"
         >
           <FolderOpen size={14} /> Open folder
         </button>
@@ -68,7 +68,7 @@ export function BackupsTab() {
           type="button"
           disabled={busy}
           onClick={() => void s.backup().then(() => s.loadBackups())}
-          className="flex shrink-0 items-center gap-1.5 rounded-md border border-line bg-surface px-2.5 py-1 text-[12px] text-ink hover:bg-wash disabled:opacity-45"
+          className="ds-btn"
         >
           <Archive size={14} /> Back up now
         </button>
@@ -95,7 +95,7 @@ export function BackupsTab() {
                 type="button"
                 disabled={busy}
                 onClick={() => ui.openDialog({ kind: "restore", name: b.name })}
-                className="shrink-0 rounded-md border border-line bg-surface px-2.5 py-1 text-[12px] text-ink hover:bg-wash disabled:opacity-45"
+                className="ds-btn"
               >
                 Restore
               </button>

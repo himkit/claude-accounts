@@ -48,7 +48,7 @@ export function GeneralTab() {
           <div className="my-1 border-t border-line" />
           <Toggle
             label="Switch the CLI with the desktop app"
-            help="The Switch button then changes both, when a CLI login is saved for that account. claude sessions in your terminals quit first (the app asks). The menu of an account always lets you pick one. Off by default."
+            help="When you choose an account for the desktop app, the CLI follows if it has a login for that account. You see both before the switch and can change the CLI back. Off by default."
             checked={st?.settings.cliOnSwitch ?? false}
             disabled={!st || s.busy !== null}
             onChange={(v) => void s.set("cliOnSwitch", v)}

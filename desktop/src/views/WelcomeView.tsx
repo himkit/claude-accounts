@@ -100,8 +100,8 @@ export function WelcomeView({ onDone }: { onDone: () => void }) {
               </div>
               <button
                 type="button"
-                onClick={() => ui.openDialog({ kind: "add" })}
-                className="mt-3 flex items-center gap-1.5 rounded-md border border-line bg-surface px-2.5 py-1 text-[12px] text-ink hover:bg-wash"
+                onClick={() => void s.openSignIn("desktop")}
+                className="ds-btn mt-3"
               >
                 <UserPlus size={14} /> Add account…
               </button>
@@ -140,7 +140,7 @@ export function WelcomeView({ onDone }: { onDone: () => void }) {
             <button
               type="button"
               onClick={() => setPage(page - 1)}
-              className="rounded-md border border-line bg-surface px-3.5 py-1.5 text-[13px] text-ink hover:bg-wash"
+              className="ds-btn"
             >
               Back
             </button>
@@ -151,8 +151,8 @@ export function WelcomeView({ onDone }: { onDone: () => void }) {
           <button
             type="button"
             onClick={() => (page < 2 ? setPage(page + 1) : finish())}
-            className="rounded-md px-3.5 py-1.5 text-[13px] font-medium text-white"
-            style={{ background: "var(--accent)" }}
+            className="ds-btn"
+            data-kind="primary"
           >
             {page < 2 ? "Continue" : "Done"}
           </button>

@@ -15,13 +15,16 @@ import type {
   EngineResult,
   LiveRowState,
   PausedSession,
+  Place,
   ShortcutKey,
+  SignInFlow,
   Status,
-  SwitchTarget,
+  SwitchChoice,
+  SwitchFlow,
   SyncResult,
   UpdateInfo,
 } from "~/core/types";
-import type { SwitchChoices } from "~/core/logic";
+import type { Suggestion } from "~/core/logic";
 
 export type Platform = "macos" | "linux" | "windows";
 
@@ -44,12 +47,14 @@ export interface AppStore {
   liveCache: Record<string, CachedUsage>;
   /** Why live usage could not be read (for example, no keyring access), shown in Settings. */
   liveUsageProblem: string | null;
-  /** The account the user asked to switch to and must confirm; the UI shows the dialog. */
-  pendingSwitch: Account | null;
-  /** What the pending switch changes: the desktop app, the CLI, or both. */
-  pendingTarget: SwitchTarget;
-  /** The claude sessions in terminals that quit before the pending switch, when it changes the CLI. */
-  pendingSessions: CliSession[];
+  /** The accounts chosen in the table and not confirmed yet; {} when none. */
+  choice: SwitchChoice;
+  /** The claude sessions in terminals that must quit before the CLI can change (for `choice` or `signIn`). */
+  sessions: CliSession[];
+  /** The confirmed switch, running or done; null when there is none. */
+  flow: SwitchFlow | null;
+  /** The sign-in sheet; null when it is closed. */
+  signIn: SignInFlow | null;
   /** The dry-run result the user must confirm before the real sync. */
   syncPreview: SyncResult | null;
   launchAtLogin: boolean;
@@ -72,18 +77,15 @@ export interface AppStore {
   readonly hiddenCount: number;
   readonly current: Account | null;
   readonly wrongAccountHint: string | null;
-  /** The one row that gets the filled Switch button while the active account is hot or stopped on the limit. */
-  readonly emphasizedSwitchId: string | null;
+  /** A better account for a place whose account is at its limit. */
+  readonly suggestion: Suggestion | null;
   isPinned(a: Account): boolean;
   account(id: string): Account | null;
   /** Highest live usage percent of one account, null when it has no bars. */
   maxUsage(a: Account): number | null;
   liveState(accountId: string): LiveRowState | null;
   resetLine(accountId: string): string | null;
-  pausedSubtitle(p: PausedSession): string;
   canRemove(a: Account): boolean;
-  /** What the Switch control of `a` can change; the main button does `primary`. */
-  switchChoices(a: Account): SwitchChoices;
   backupTitle(b: BackupInfo): string;
   /** Title and text of the sync confirmation for the current `syncPreview`. */
   syncPrompt(): ConfirmText | null;
@@ -111,15 +113,24 @@ export interface AppStore {
   openGitHub(): void;
 
   // ---- actions (the UI confirmed first)
-  /** Ask to switch `a`; `target` defaults to the main button's (switchChoices). When the CLI switches too,
-   * the claude sessions in terminals are read first, so the dialog can list the ones that will quit. */
-  requestSwitch(a: Account, target?: SwitchTarget): Promise<void>;
-  cancelSwitch(): void;
-  confirmSwitch(): Promise<void>;
-  /** The shortcut: refresh, then ask to switch to the next account that is mine with a saved login. */
+  /** Choose an account for a place; choosing the one in use takes the choice back. Changes nothing yet. */
+  choose(place: Place, id: string): Promise<void>;
+  cancelChoice(): void;
+  /** Read `sessions` again while the user looks at the list. */
+  readSessions(): Promise<void>;
+  /** Run the switch of `choice` (or of the given one). Goes back to the review, and changes nothing, when a
+   * claude session is open that the user has not seen, or on Windows when any is open. */
+  startSwitch(choice?: SwitchChoice): Promise<void>;
+  closeResult(): void;
+  /** Open the sign-in sheet for an account, or for a new one. */
+  openSignIn(place: Place, id?: string | null): Promise<void>;
+  /** Save the login in use, sign out here, then wait for the sign-in. After a failed wait: wait again. */
+  startSignIn(): Promise<void>;
+  /** Stop waiting and switch back to the account used before. */
+  stopSignIn(): Promise<void>;
+  closeSignIn(): void;
+  /** The shortcut: refresh, then choose the next account that is mine with a saved login. */
   switchToNext(): Promise<void>;
-  addAccount(): Promise<void>;
-  signInToSave(a: Account): Promise<void>;
   /** Dry-run; sets `syncPreview` when there is something to sync. */
   syncNow(): Promise<void>;
   cancelSync(): void;
@@ -130,8 +141,6 @@ export interface AppStore {
   backup(): Promise<void>;
   rename(a: Account, name: string): Promise<void>;
   forget(a: Account): Promise<void>;
-  /** Save the CLI login in use, then sign the CLI out on this computer only (the user runs /login next). */
-  cliAdd(): Promise<void>;
   /** Delete the saved CLI login of `a`. */
   cliForget(a: Account): Promise<void>;
   remove(a: Account): Promise<void>;
@@ -153,6 +162,8 @@ export interface AppStore {
   /** Open the Claude desktop app. */
   openClaude(): Promise<void>;
   copyAccountId(a: Account): Promise<void>;
+  /** Copy a command; false when the clipboard refused it. */
+  copyText(text: string): Promise<boolean>;
 }
 
 /** The hook: returns the whole store, like the ObservableObject in the macOS app. */

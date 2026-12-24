@@ -150,6 +150,7 @@ for (const [theme, pal] of combos) {
   }
   // White button text on the filled accent.
   check(WHITE, bg("--accent"), 4.5, "white/accent (filled buttons)");
+  check(WHITE, bg("--danger"), 4.5, "white/danger (destructive buttons)");
   // Tonal text on the tonal fill (fill sits on surface cards).
   check(
     parseColor(val(vars, "--accent-ink")).hex,
@@ -164,6 +165,8 @@ for (const [theme, pal] of combos) {
     4.5,
     "ink/current-bg (current row)",
   );
+  // Border of a choice (--control in ds.css: 55% ink on the surface).
+  check(composite({ hex: parseColor(val(vars, "--ink")).hex, a: 0.55 }, bg("--surface")), bg("--surface"), 3, "control/surface (choice border)");
   // Toggle knob on the on-track (accent) and off-track (switch-off).
   check(WHITE, bg("--accent"), 3, "knob/accent (toggle on)");
   check(WHITE, bg("--switch-off"), 3, "knob/switch-off (toggle off)");

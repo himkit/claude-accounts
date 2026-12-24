@@ -19,8 +19,9 @@ import type {
   LiveLimit,
   LiveRowState,
   PausedSession,
+  Place,
   Status,
-  SwitchTarget,
+  SwitchChoice,
   UsageBar,
   UsageWarning,
 } from "./types";
@@ -37,9 +38,9 @@ export function account(s: Status, id: string): Account | null {
   return s.accounts.find((a) => a.id === id) ?? null;
 }
 
-/** Accounts to list. The current account always shows, even when hidden. */
+/** Accounts to list. An account in use, by the desktop app or the CLI, always shows, even when hidden. */
 export function visibleAccounts(s: Status, showHidden: boolean): Account[] {
-  return s.accounts.filter((a) => showHidden || !a.hidden || a.current);
+  return s.accounts.filter((a) => showHidden || !a.hidden || a.current || cliCurrent(a));
 }
 
 /**
@@ -100,7 +101,7 @@ export function isPinned(s: Status, id: string): boolean {
 }
 
 export function hiddenCount(s: Status): number {
-  return s.accounts.filter((a) => a.hidden && !a.current).length;
+  return s.accounts.filter((a) => a.hidden && !a.current && !cliCurrent(a)).length;
 }
 
 /** Text next to the menu bar icon, or "" when the setting is off. */
@@ -128,11 +129,6 @@ export function ownedAccounts(s: Status): Account[] {
 /** The days of backups to keep, in the range Settings allows. */
 export function clampBackupKeep(days: number): number {
   return Math.max(1, Math.min(60, Math.round(days)));
-}
-
-/** True when another account has a saved login, so a switch is possible. */
-export function canSwitchElsewhere(s: Status): boolean {
-  return s.accounts.some((a) => !a.current && a.savedLogin);
 }
 
 /**
@@ -283,14 +279,6 @@ export function usageWarning(
   };
 }
 
-/** Second line of a paused session row: the reset time while it is in the future, then the account. */
-export function pausedSubtitle(s: Status, p: PausedSession, now: number, timeZone?: string): string {
-  const a = account(s, p.account);
-  const who = a ? shortTitle(a) : p.account.slice(0, 8);
-  if (p.resetsAt == null || !(p.resetsAt > now)) return `Limit reached · ${who}`;
-  return `Limit resets ${resetTime(p.resetsAt, now, timeZone)} · ${who}`;
-}
-
 /** Sessions that are paused now but were not paused in `previous`. */
 export function newlyPaused(s: Status, previous: Status | null): PausedSession[] {
   const old = new Set(previous ? previous.paused.map((p) => p.id) : []);
@@ -360,36 +348,41 @@ export function maxUsage(
   return null;
 }
 
-/**
- * The one row that gets the filled Switch: the non-active saved-login account with the lowest
- * max usage — but only while the active account is hot (max ≥ 70%) or is stopped on the usage
- * limit. Otherwise null and every Switch stays tonal.
- */
-export function emphasizedSwitchId(
+/** A better account for a place: `from` is at 90% of a limit or stopped on it, `to` has the most room. */
+export interface Suggestion {
+  place: Place;
+  from: Account;
+  to: Account;
+  /** The highest limit of `to`, in percent. */
+  used: number;
+}
+
+/** The desktop app first, then the CLI. Only visible accounts with a saved login for that place, under 70%. */
+export function suggestion(
   s: Status,
   showHidden: boolean,
   cache: Record<string, CachedUsage>,
   now: number,
-  timeZone?: string,
-): string | null {
-  const cur = currentAccount(s);
-  const activeMax = cur ? (maxUsage(s, cur, cache, now, timeZone) ?? 0) : 0;
-  const stopped = new Set(s.paused.map((p) => p.account));
-  const stoppedActive = cur != null && stopped.has(cur.id);
-  if (!(activeMax >= 70 || stoppedActive)) return null;
-  let best: { id: string; m: number } | null = null;
-  for (const a of visibleAccounts(s, showHidden)) {
-    if (a.current || !a.savedLogin) continue;
-    const m = maxUsage(s, a, cache, now, timeZone);
-    if (m == null) continue;
-    if (!best || m < best.m) best = { id: a.id, m };
+): Suggestion | null {
+  const stopped = new Set(s.paused.filter((p) => p.resetsAt === null || p.resetsAt > now).map((p) => p.account));
+  const places: Place[] = cliSupported(s) ? ["desktop", "cli"] : ["desktop"];
+  for (const place of places) {
+    const from = account(s, inUse(s)[place] ?? "");
+    if (!from || !((maxUsage(s, from, cache, now) ?? 0) >= 90 || stopped.has(from.id))) continue;
+    let best: Suggestion | null = null;
+    for (const to of visibleAccounts(s, showHidden)) {
+      const used = maxUsage(s, to, cache, now);
+      if (to.id === from.id || !hasLogin(to, place) || used === null || used >= 70 || stopped.has(to.id)) continue;
+      if (!best || used < best.used) best = { place, from, to, used };
+    }
+    if (best) return best;
   }
-  return best ? best.id : null;
+  return null;
 }
 
 export { accountTitle };
 
-// ---------- the claude CLI (Logic.swift SwitchTarget / switchChoices, Model.swift CliSession) ----------
+// ---------- the claude CLI (Model.swift CliSession) ----------
 
 /** The claude CLI uses `a` now. */
 export function cliCurrent(a: Account): boolean {
@@ -407,43 +400,17 @@ export function cliSupported(s: Status): boolean {
   return s.cliSupported === true;
 }
 
-/** The claude CLI's account, or null when the CLI is signed out or the engine is older. */
-export function cliAccount(s: Status): Account | null {
-  return s.cliCurrent ? account(s, s.cliCurrent) : null;
+/** The account each place uses now; a place that is signed out is missing. */
+export function inUse(s: Status): SwitchChoice {
+  const desktop = currentAccount(s)?.id;
+  const cli = cliSupported(s) ? s.accounts.find(cliCurrent)?.id : undefined;
+  return { ...(desktop ? { desktop } : {}), ...(cli ? { cli } : {}) };
 }
 
-/** The desktop app and the claude CLI use different accounts (and the CLI uses one). */
-export function cliDiffers(s: Status): boolean {
-  const c = cliAccount(s);
-  return c !== null && c.id !== s.current;
+/** A login of `a` is saved for `place`. */
+export function hasLogin(a: Account, place: Place): boolean {
+  return place === "desktop" ? a.savedLogin : cliSaved(a);
 }
-
-/** The Switch control of one account: what the main button does and which targets the menu allows. */
-export interface SwitchChoices {
-  /** What a click on the main button does; null when there is nothing to switch. */
-  primary: SwitchTarget | null;
-  enabled: SwitchTarget[];
-}
-
-/** The desktop app needs a saved login, the CLI a saved CLI login; the main button follows the
- * "Switch the CLI with the desktop app" setting when both are possible. */
-export function switchChoices(s: Status, a: Account): SwitchChoices {
-  const desktop = a.savedLogin && !a.current;
-  const cli = cliSupported(s) && cliSaved(a) && !cliCurrent(a);
-  const enabled: SwitchTarget[] = [];
-  if (desktop && cli) enabled.push("both");
-  if (desktop) enabled.push("desktop");
-  if (cli) enabled.push("cli");
-  const primary: SwitchTarget | null =
-    s.settings.cliOnSwitch === true && desktop && cli ? "both" : desktop ? "desktop" : cli ? "cli" : null;
-  return { primary, enabled };
-}
-
-export const SWITCH_TARGET_TEXT: Record<SwitchTarget, { menu: string; detail: string; help: string }> = {
-  both: { menu: "Switch desktop app and CLI", detail: "Desktop + CLI", help: "Switch the desktop app and the CLI to this account" },
-  desktop: { menu: "Switch desktop app only", detail: "Desktop app", help: "Switch the desktop app to this account" },
-  cli: { menu: "Switch CLI only", detail: "CLI only", help: "Switch the CLI to this account" },
-};
 
 /** One line of the quit list: "~/code/web · GNOME Terminal". */
 export function sessionLine(x: CliSession): string {
@@ -456,7 +423,8 @@ function shellQuote(v: string): string {
 
 /** The command that opens a quit session's conversation again, in its folder. */
 export function resumeCommand(x: CliSession): string {
-  if (x.cwd === "") return "claude --continue";
+  // A control character in a folder name could end the paste in a terminal and run the rest.
+  if (x.cwd === "" || /[\u0000-\u001f\u007f-\u009f]/.test(x.cwd)) return "claude --continue";
   const plain = /^[A-Za-z0-9_./~+-]+$/.test(x.cwd);
   const path = plain ? x.cwd : x.cwd.startsWith("~/") ? "~/" + shellQuote(x.cwd.slice(2)) : shellQuote(x.cwd);
   return `cd ${path} && claude --continue`;

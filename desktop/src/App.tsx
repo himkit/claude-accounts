@@ -1,26 +1,21 @@
+import { useEffect } from "react";
 import { useAppStore } from "~/store";
 import { useUiStore } from "~/store/ui";
 import {
-  addAccountConfirm,
-  cliAddConfirm,
   cliForgetConfirm,
   forgetConfirm,
   installUpdateConfirm,
   removeConfirmation,
   renamePrompt,
   restoreConfirm,
-  signInToSaveConfirm,
-  switchConfirm,
   syncPreviewLines,
   uninstallConfirm,
 } from "~/core/copy";
 import { ConfirmDialog, PromptDialog } from "~/components/Dialog";
-import { cliSupported, sessionLine } from "~/core/logic";
 import { MainView } from "./views/MainView";
 import { SettingsView } from "./views/SettingsView";
+import { SignInSheet } from "./views/SignInSheet";
 import { WelcomeView } from "./views/WelcomeView";
-// PROTOTYPE (throwaway): redesign variants, dev + browser only. Remove with desktop/src/prototype/.
-import { PrototypeMain, prototypeEnabled } from "./prototype/redesign";
 
 /** All modal dialogs, driven by store state. Only one shows at a time. */
 function Dialogs() {
@@ -29,34 +24,6 @@ function Dialogs() {
   const d = ui.dialog;
   const close = ui.closeDialog;
   const busy = s.busy !== null;
-
-  if (s.pendingSwitch) {
-    const a = s.pendingSwitch;
-    const sessions = s.pendingTarget === "desktop" ? [] : s.pendingSessions;
-    const t = switchConfirm(a, s.pendingTarget, sessions);
-    return (
-      <ConfirmDialog
-        title={t.title}
-        text={t.text}
-        detail={
-          sessions.length > 0 ? (
-            <ul className="space-y-0.5 rounded-md border border-line bg-surface px-2.5 py-1.5 font-mono text-[11px] text-ink">
-              {sessions.map((x) => (
-                <li key={x.pid} className="truncate" title={sessionLine(x)}>
-                  {sessionLine(x)}
-                </li>
-              ))}
-            </ul>
-          ) : undefined
-        }
-        ok={t.ok}
-        destructive={sessions.length > 0}
-        busy={busy}
-        onCancel={() => s.cancelSwitch()}
-        onOk={() => void s.confirmSwitch()}
-      />
-    );
-  }
 
   if (s.syncPreview) {
     const t = s.syncPrompt();
@@ -121,53 +88,6 @@ function Dialogs() {
     );
   }
 
-  if (d.kind === "add") {
-    return (
-      <ConfirmDialog
-        title={addAccountConfirm.title}
-        text={addAccountConfirm.text}
-        detail={
-          s.status && cliSupported(s.status) ? (
-            <p>
-              To switch the claude CLI in your terminals too, each account also needs one sign-in there.{" "}
-              <button
-                type="button"
-                onClick={() => ui.openDialog({ kind: "addCli" })}
-                className="text-accent-ink underline underline-offset-2 hover:opacity-80"
-              >
-                Add a CLI login instead…
-              </button>
-            </p>
-          ) : undefined
-        }
-        ok={addAccountConfirm.ok}
-        busy={busy}
-        onCancel={close}
-        onOk={() => {
-          close();
-          void s.addAccount();
-        }}
-      />
-    );
-  }
-
-  if (d.kind === "addCli") {
-    const t = cliAddConfirm(s.status?.cliStore);
-    return (
-      <ConfirmDialog
-        title={t.title}
-        text={t.text}
-        ok={t.ok}
-        busy={busy}
-        onCancel={close}
-        onOk={() => {
-          close();
-          void s.cliAdd();
-        }}
-      />
-    );
-  }
-
   if (d.kind === "restore") {
     const b = s.backups.find((x) => x.name === d.name);
     if (!b) return null;
@@ -203,23 +123,6 @@ function Dialogs() {
         onOk={(v) => {
           close();
           void s.rename(a, v);
-        }}
-      />
-    );
-  }
-
-  if (d.kind === "signin") {
-    const t = signInToSaveConfirm(a);
-    return (
-      <ConfirmDialog
-        title={t.title}
-        text={t.text}
-        ok={t.ok}
-        busy={busy}
-        onCancel={close}
-        onOk={() => {
-          close();
-          void s.signInToSave(a);
         }}
       />
     );
@@ -282,18 +185,24 @@ export default function App() {
   const s = useAppStore();
   const ui = useUiStore();
   const showWelcome = !s.welcomeDone || ui.guideOpen;
+  // The switch lives under the table of the main view: go there when one starts elsewhere (the shortcut,
+  // or "go back" in a sign-in that was opened from Settings).
+  const { choice } = s;
+  const running = s.flow?.kind === "run";
+  const { setView } = ui;
+  useEffect(() => {
+    if (running || choice.desktop !== undefined || choice.cli !== undefined) setView("main");
+  }, [running, choice, setView]);
+  const switching = s.flow !== null || choice.desktop !== undefined || choice.cli !== undefined;
 
   return (
     <div className="h-full min-h-[560px] min-w-[860px] bg-canvas text-ink">
-      {showWelcome ? (
-        <WelcomeView onDone={() => {}} />
-      ) : ui.view === "settings" ? (
-        <SettingsView />
-      ) : prototypeEnabled ? (
-        <PrototypeMain />
-      ) : (
-        <MainView />
-      )}
+      <div className="h-full" inert={s.signIn !== null}>
+        <div className="h-full" inert={showWelcome && !switching}>{ui.view === "settings" ? <SettingsView /> : <MainView />}</div>
+        {/* The guide steps aside for a switch, for example "go back" in a sign-in started from the guide. */}
+        {showWelcome && <div hidden={switching}><WelcomeView onDone={() => {}} /></div>}
+      </div>
+      {s.signIn && <SignInSheet flow={s.signIn} />}
       <Dialogs />
     </div>
   );

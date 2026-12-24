@@ -321,117 +321,107 @@ describe("refresh and recover", () => {
 });
 
 describe("switch flow", () => {
-  it("requestSwitch and cancelSwitch", () => {
+  const doneItems = (h: ReturnType<typeof harness>) => {
+    const f = s(h).flow;
+    return f?.kind === "done" ? f.items : null;
+  };
+
+  it("choose, choose the one in use to take it back, cancel", async () => {
     const h = harness();
-    s(h).requestSwitch(acct(B));
-    expect(s(h).pendingSwitch?.id).toBe(B);
-    s(h).cancelSwitch();
-    expect(s(h).pendingSwitch).toBeNull();
+    await s(h).refresh();
+    await s(h).choose("desktop", B);
+    expect(s(h).choice).toEqual({ desktop: B });
+    await s(h).choose("desktop", A);
+    expect(s(h).choice).toEqual({});
+    await s(h).choose("desktop", B);
+    s(h).cancelChoice();
+    expect(s(h).choice).toEqual({});
+    expect(h.calls.every((c) => c[0] === "status")).toBe(true);
   });
 
-  it("switches, verifies, shows the success banner and records the switch", async () => {
+  it("switches, verifies, shows the result, records the switch, and can switch back", async () => {
     const h = harness();
     await h.notifier.start();
     await s(h).refresh();
     h.responses.set(`switch ${B}`, () => {
-      h.status = makeStatus({ current: B });
-      return { ok: true, output: JSON.stringify({ shared: 12 }) };
+      const st = makeStatus();
+      h.status = { ...st, current: B, accounts: st.accounts.map((a) => ({ ...a, current: a.id === B })) };
+      return { ok: true, output: JSON.stringify({ shared: 12, warning: "Not tested yet." }) };
     });
     const verify = deferred<EngineResult>();
     h.responses.set(`verify ${B}`, () => verify.promise);
-    s(h).requestSwitch(s(h).account(B)!);
-    const p = s(h).confirmSwitch();
-    for (let i = 0; i < 30 && s(h).busy !== "Checking the login…"; i++) await Promise.resolve();
-    expect(s(h).busy).toBe("Checking the login…");
+    await s(h).choose("desktop", B);
+    const p = s(h).startSwitch();
+    for (let i = 0; i < 30 && (s(h).flow?.kind !== "run" || (s(h).flow as { at: number }).at !== 1); i++) await Promise.resolve();
+    expect(s(h).flow).toEqual({ kind: "run", steps: ["desktop", "verify"], at: 1, choice: { desktop: B } });
+    expect(s(h).busy).not.toBeNull();
     verify.resolve({ ok: true, output: JSON.stringify({ ok: true }) });
     await p;
     expect(s(h).busy).toBeNull();
-    expect(s(h).pendingSwitch).toBeNull();
-    expect(s(h).banner).toEqual({ kind: "success", text: "Signed in as sam@example.com. 12 sessions shared." });
+    expect(s(h).choice).toEqual({});
+    expect(s(h).flow).toEqual({
+      kind: "done",
+      items: [{ place: "desktop", id: B, state: "done", message: null }],
+      notes: ["12 sessions shared.", "Not tested yet."],
+      quit: [],
+      before: { desktop: A },
+    });
     expect(s(h).successfulSwitches).toBe(1);
-    expect(h.prefs.getSuccessfulSwitches()).toBe(1);
-    expect(h.sent).toContainEqual({ title: "Switched account", body: "Signed in as sam@example.com. 12 sessions shared." });
-    expect(s(h).status?.current).toBe(B);
+    expect(h.sent).toContainEqual({ title: "Switched account", body: "The desktop app now uses sam@example.com." });
+    s(h).closeResult();
+    expect(s(h).flow).toBeNull();
+    await s(h).startSwitch({ desktop: A });
+    expect(h.calls).toContainEqual(["switch", A]);
   });
 
-  it("omits the shared sessions sentence when shared is 0", async () => {
+  it("a login that does not work any more is a sign-in problem, and does not count as a switch", async () => {
     const h = harness();
     await s(h).refresh();
-    h.responses.set(`switch ${B}`, { ok: true, output: JSON.stringify({ shared: 0 }) });
-    h.responses.set(`verify ${B}`, { ok: true, output: JSON.stringify({ ok: true }) });
-    s(h).requestSwitch(s(h).account(B)!);
-    await s(h).confirmSwitch();
-    expect(s(h).banner).toEqual({ kind: "success", text: "Signed in as sam@example.com." });
-  });
-
-  it("shows a warning banner when shared plus warning", async () => {
-    const h = harness();
-    await s(h).refresh();
-    h.responses.set(`switch ${B}`, { ok: true, output: JSON.stringify({ shared: 5, warning: "Some sync was skipped." }) });
-    h.responses.set(`verify ${B}`, { ok: true, output: JSON.stringify({ ok: true }) });
-    s(h).requestSwitch(s(h).account(B)!);
-    await s(h).confirmSwitch();
-    expect(s(h).banner).toEqual({
-      kind: "warning",
-      text: "Signed in as sam@example.com. 5 sessions shared. Some sync was skipped.",
-    });
-  });
-
-  it("shows an error banner and a notification when the login expired", async () => {
-    const h = harness();
-    await s(h).refresh();
-    await h.notifier.start();
-    h.responses.set(`switch ${B}`, { ok: true, output: JSON.stringify({ shared: 0 }) });
     h.responses.set(`verify ${B}`, { ok: true, output: JSON.stringify({ ok: false, message: "Login expired" }) });
-    s(h).requestSwitch(s(h).account(B)!);
-    await s(h).confirmSwitch();
-    expect(s(h).banner).toEqual({ kind: "error", text: "Login expired" });
+    await s(h).startSwitch({ desktop: B });
+    expect(doneItems(h)).toEqual([{ place: "desktop", id: B, state: "signin", message: "Login expired" }]);
     expect(s(h).successfulSwitches).toBe(0);
-    expect(h.sent).toContainEqual({
-      title: "Login expired",
-      body: "sam@example.com: sign in again in Claude. The app saves the new login.",
-    });
   });
 
   it("stops when the switch itself fails", async () => {
     const h = harness();
     await s(h).refresh();
     h.responses.set(`switch ${B}`, { ok: false, output: "Claude did not quit." });
-    s(h).requestSwitch(s(h).account(B)!);
-    await s(h).confirmSwitch();
-    expect(s(h).banner).toEqual({ kind: "error", text: "Claude did not quit." });
+    await s(h).startSwitch({ desktop: B });
+    expect(doneItems(h)).toEqual([{ place: "desktop", id: B, state: "failed", message: "Claude did not quit." }]);
     expect(parseCalls(h.calls, "verify").length).toBe(0);
+    expect(s(h).busy).toBeNull();
   });
 
-  it("switchToNext shows the hidden window before requesting the switch", async () => {
+  it("switchToNext shows the hidden window before choosing", async () => {
     const h = harness();
     await s(h).refresh();
     const order: string[] = [];
-    const origRequestSwitch = s(h).requestSwitch;
+    const origChoose = s(h).choose;
     h.store.setState({
-      requestSwitch: async (a) => {
-        order.push("requestSwitch");
-        await origRequestSwitch(a);
+      choose: async (place, id) => {
+        order.push("choose");
+        await origChoose(place, id);
       },
     });
     h.showWindow.mockImplementation(async () => {
       order.push("showWindow");
     });
     await s(h).switchToNext();
-    expect(order).toEqual(["showWindow", "requestSwitch"]);
-    expect(s(h).pendingSwitch?.id).toBe(B);
+    expect(order).toEqual(["showWindow", "choose"]);
+    expect(s(h).choice).toEqual({ desktop: B });
   });
 
-  it("switchToNext requests the next account or notifies when none fits", async () => {
+  it("switchToNext chooses the next account or notifies when none fits", async () => {
     const h = harness();
     await h.notifier.start();
     await s(h).switchToNext();
-    expect(s(h).pendingSwitch?.id).toBe(B);
+    expect(s(h).choice).toEqual({ desktop: B });
 
     const h2 = harness({ status: makeStatus({ accounts: [acct(A, { current: true }), acct(C)] }) });
     await h2.notifier.start();
     await s(h2).switchToNext();
-    expect(s(h2).pendingSwitch).toBeNull();
+    expect(s(h2).choice).toEqual({});
     expect(h2.sent).toContainEqual({
       title: "No other account",
       body: "Save the login of another account first. Then the shortcut can switch to it.",
@@ -439,99 +429,101 @@ describe("switch flow", () => {
   });
 });
 
-describe("addAccount, signInToSave and polling", () => {
-  it("addAccount shows the info banner on success", async () => {
+describe("sign in", () => {
+  const out = (o: object): EngineResult => ({ ok: true, output: JSON.stringify(o) });
+  const signedOut = () => {
+    const st = makeStatus();
+    return { ...st, current: "", signedIn: false, accounts: st.accounts.map((a) => ({ ...a, current: false })) };
+  };
+
+  it("a known account: saves the login in use, waits, saves the new login", async () => {
+    vi.useFakeTimers();
     const h = harness();
-    await s(h).addAccount();
+    await s(h).refresh();
+    await h.notifier.start();
+    const answers = [
+      out({ ok: true, saved: false, waiting: true }),
+      out({ ok: true, saved: false, match: false, message: "The desktop app is signed in to another account." }),
+      out({ ok: true, saved: true, match: true, account: B }),
+    ];
+    h.responses.set(`save-login ${B}`, () => answers.shift()!);
+    await s(h).openSignIn("desktop", B);
+    expect(s(h).signIn).toEqual({ place: "desktop", id: B, before: A, phase: "ready", savedId: null, message: null, quit: [] });
+    expect(parseCalls(h.calls, "add").length).toBe(0);
+    const p = s(h).startSignIn();
+    await vi.advanceTimersByTimeAsync(3000);
     expect(parseCalls(h.calls, "add").length).toBe(1);
-    expect(s(h).banner).toEqual({
-      kind: "info",
-      text: "Sign in to the new account in Claude. The app saves the login within 5 minutes, or when you switch.",
-    });
-  });
-
-  it("addAccount shows the error banner on failure", async () => {
-    const h = harness();
-    h.responses.set("add", { ok: false, output: "add failed" });
-    await s(h).addAccount();
-    expect(s(h).banner).toEqual({ kind: "error", text: "add failed" });
-  });
-
-  it("signInToSave polls save-login every 3 s and shows the result", async () => {
-    vi.useFakeTimers();
-    const h = harness();
-    await s(h).refresh();
-    await h.notifier.start();
-    let polls = 0;
-    h.responses.set(`save-login ${B}`, () => {
-      polls++;
-      if (polls < 2) return { ok: true, output: JSON.stringify({ ok: true, saved: false, waiting: true }) };
-      return { ok: true, output: JSON.stringify({ ok: true, saved: true, match: true }) };
-    });
-    const p = s(h).signInToSave(s(h).account(B)!);
-    await vi.advanceTimersByTimeAsync(1);
-    expect(s(h).banner).toEqual({
-      kind: "info",
-      text: "Now sign in to sam@example.com in Claude. The app waits for the sign-in.",
-    });
+    expect(s(h).signIn?.phase).toBe("waiting");
+    s(h).closeSignIn(); // not while it waits
+    expect(s(h).signIn?.phase).toBe("waiting");
     await vi.advanceTimersByTimeAsync(3000);
-    expect(polls).toBe(1);
-    expect(s(h).banner?.kind).toBe("info");
+    expect(s(h).signIn?.message).toBe("The desktop app is signed in to another account.");
     await vi.advanceTimersByTimeAsync(3000);
     await p;
-    expect(polls).toBe(2);
-    expect(s(h).banner).toEqual({
-      kind: "success",
-      text: "Login of sam@example.com is saved. You can now switch to it with one click.",
-    });
-    expect(h.sent).toContainEqual({
-      title: "Login saved",
-      body: "Login of sam@example.com is saved. You can now switch to it with one click.",
-    });
+    expect(s(h).signIn).toMatchObject({ phase: "saved", savedId: B, message: null });
+    expect(h.sent).toContainEqual({ title: "Login saved", body: "The desktop login of sam@example.com is saved." });
+    s(h).closeSignIn();
+    expect(s(h).signIn).toBeNull();
   });
 
-  it("signInToSave notifies on another-account mismatch", async () => {
+  it("a new account: waits until Claude is signed in, then saves that account", async () => {
     vi.useFakeTimers();
     const h = harness();
     await s(h).refresh();
-    await h.notifier.start();
-    h.responses.set(`save-login ${B}`, {
-      ok: true,
-      output: JSON.stringify({ ok: true, saved: false, match: false, message: "Claude is signed in to another account." }),
-    });
-    const p = s(h).signInToSave(s(h).account(B)!);
+    h.responses.set("add", () => { h.status = signedOut(); return out({ ok: true }); });
+    h.responses.set(`save-login ${C}`, out({ ok: true, saved: true, account: C }));
+    await s(h).openSignIn("desktop");
+    const p = s(h).startSignIn();
+    await vi.advanceTimersByTimeAsync(6000);
+    expect(parseCalls(h.calls, "save-login").length).toBe(0);
+    h.status = { ...signedOut(), current: C, signedIn: true };
     await vi.advanceTimersByTimeAsync(3000);
     await p;
-    expect(s(h).banner).toEqual({ kind: "warning", text: "Claude is signed in to another account." });
-    expect(h.sent.some((n) => n.title === "Other account")).toBe(true);
+    expect(s(h).signIn).toMatchObject({ phase: "saved", savedId: C });
   });
 
-  it("signInToSave stops with an error banner when save-login fails", async () => {
+  it("stays on the first step when the sign-out fails", async () => {
+    const h = harness();
+    await s(h).refresh();
+    h.responses.set("add", { ok: false, output: "Claude did not quit." });
+    await s(h).openSignIn("desktop");
+    await s(h).startSignIn();
+    expect(s(h).signIn).toMatchObject({ phase: "ready", message: "Claude did not quit." });
+    expect(s(h).busy).toBeNull();
+  });
+
+  it("go back stops the waiting and switches to the account from before", async () => {
     vi.useFakeTimers();
     const h = harness();
     await s(h).refresh();
-    h.responses.set(`save-login ${B}`, { ok: false, output: "save failed" });
-    const p = s(h).signInToSave(s(h).account(B)!);
-    await vi.advanceTimersByTimeAsync(3000);
+    h.responses.set("add", () => { h.status = signedOut(); return out({ ok: true }); });
+    await s(h).openSignIn("desktop", B);
+    const p = s(h).startSignIn();
+    await vi.advanceTimersByTimeAsync(100);
+    await s(h).stopSignIn();
+    expect(s(h).signIn).toBeNull();
+    expect(h.calls).toContainEqual(["switch", A]);
+    await vi.advanceTimersByTimeAsync(9000);
     await p;
-    expect(s(h).banner).toEqual({ kind: "error", text: "save failed" });
+    expect(parseCalls(h.calls, "save-login").length).toBe(0);
   });
 
-  it("signInToSave gives up after 15 minutes", async () => {
+  it("gives up after 15 minutes, and can wait again without a second sign-out", async () => {
     vi.useFakeTimers();
     const h = harness();
     await s(h).refresh();
-    h.responses.set(`save-login ${B}`, { ok: true, output: JSON.stringify({ ok: true, saved: false, waiting: true }) });
-    const p = s(h).signInToSave(s(h).account(B)!);
+    h.responses.set(`save-login ${B}`, out({ ok: true, saved: false, waiting: true }));
+    await s(h).openSignIn("desktop", B);
+    const p = s(h).startSignIn();
     await vi.advanceTimersByTimeAsync(15 * 60 * 1000);
     await p;
-    expect(s(h).banner).toEqual({
-      kind: "info",
-      text: "No sign-in to sam@example.com in 15 minutes. Click Sign in to save to try again.",
-    });
-    const polls = parseCalls(h.calls, "save-login").length;
-    expect(polls).toBeGreaterThanOrEqual(299);
-    expect(polls).toBeLessThanOrEqual(301);
+    expect(s(h).signIn).toMatchObject({ phase: "failed", message: "No sign-in in 15 minutes." });
+    h.responses.set(`save-login ${B}`, out({ ok: true, saved: true, account: B }));
+    const again = s(h).startSignIn();
+    await vi.advanceTimersByTimeAsync(3000);
+    await again;
+    expect(s(h).signIn?.phase).toBe("saved");
+    expect(parseCalls(h.calls, "add").length).toBe(1);
   });
 });
 
@@ -952,16 +944,6 @@ describe("accounts, backups and settings actions", () => {
     s(h).setShowHidden(true);
     expect(s(h).visibleAccounts.map((a) => a.id)).toEqual([A, B, C]);
     expect(s(h).isPinned(s(h).account(B)!)).toBe(false);
-    expect(s(h).pausedSubtitle({
-      id: "p",
-      title: "T",
-      account: B,
-      cwd: "/x",
-      message: "m",
-      resets: "",
-      resetsAt: null,
-      stoppedAt: "t",
-    })).toBe("Limit reached · sam");
   });
 });
 
@@ -1221,8 +1203,7 @@ describe("prefs-backed settings and host actions", () => {
     expect(s(h).showStarRequest).toBe(false);
     h.responses.set(`switch ${B}`, { ok: true, output: JSON.stringify({ shared: 0 }) });
     h.responses.set(`verify ${B}`, { ok: true, output: JSON.stringify({ ok: true }) });
-    s(h).requestSwitch(s(h).account(B)!);
-    await s(h).confirmSwitch();
+    await s(h).startSwitch({ desktop: B });
     expect(s(h).successfulSwitches).toBe(10);
     expect(s(h).showStarRequest).toBe(true);
   });
@@ -1255,110 +1236,251 @@ describe("claude CLI logins", () => {
   };
   const sessions = [{ pid: 7, cwd: "~/code/web", app: "GNOME Terminal" }, { pid: 8, cwd: "~/my app", app: "" }];
 
-  it("the main button follows the cliOnSwitch setting", async () => {
+  const listed = (list: object[]): EngineResult => ({ ok: true, output: JSON.stringify({ sessions: list }) });
+  const signedOutOfCli = (): Status => {
+    const st = cliStatus({ cliCurrent: "" });
+    return { ...st, accounts: st.accounts.map((a) => ({ ...a, cli: { ...a.cli!, current: false } })) };
+  };
+  const ran = (h: ReturnType<typeof harness>) => h.calls.map((c) => c.join(" ")).filter((c) => c !== "status" && c !== "cli sessions");
+  const items = (h: ReturnType<typeof harness>) => (s(h).flow?.kind === "done" ? (s(h).flow as { items: object[] }).items : null);
+
+  it("a different account in each place takes one confirmation", async () => {
     const h = harness({ status: cliStatus() });
     await s(h).refresh();
-    expect(s(h).switchChoices(s(h).account(B)!)).toEqual({ primary: "desktop", enabled: ["both", "desktop", "cli"] });
-    expect(s(h).switchChoices(s(h).account(C)!)).toEqual({ primary: "cli", enabled: ["cli"] });
-    h.status = cliStatus({}, true);
-    await s(h).refresh();
-    expect(s(h).switchChoices(s(h).account(B)!).primary).toBe("both");
-    expect(s(h).switchChoices(s(h).account(A)!)).toEqual({ primary: null, enabled: [] });
+    h.responses.set("cli sessions", listed([]));
+    h.responses.set(`verify ${B}`, { ok: true, output: JSON.stringify({ ok: true }) });
+    await s(h).choose("desktop", B);
+    await s(h).choose("cli", C);
+    expect(s(h).choice).toEqual({ desktop: B, cli: C });
+    await s(h).startSwitch();
+    expect(ran(h)).toEqual([`switch ${B}`, `verify ${B}`, `cli switch ${C}`]);
+    expect(items(h)).toEqual([
+      { place: "desktop", id: B, state: "done", message: null },
+      { place: "cli", id: C, state: "done", message: null },
+    ]);
+    expect((s(h).flow as { before: object }).before).toEqual({ desktop: A, cli: A });
   });
 
-  it("switch CLI only: no sessions, no quit, banner says to start claude again", async () => {
+  it("cliOnSwitch: the CLI follows the desktop choice, visibly, and can be taken back", async () => {
+    const h = harness({ status: cliStatus({}, true) });
+    await s(h).refresh();
+    h.responses.set("cli sessions", listed([]));
+    h.responses.set(`verify ${B}`, { ok: true, output: JSON.stringify({ ok: true }) });
+    await s(h).choose("desktop", B);
+    expect(s(h).choice).toEqual({ desktop: B, cli: B });
+    await s(h).choose("cli", A);
+    expect(s(h).choice).toEqual({ desktop: B });
+    await s(h).startSwitch();
+    expect(ran(h)).toEqual([`switch ${B} --no-cli`, `verify ${B}`]);
+  });
+
+  it("open sessions: lists them, quits exactly those, then switches, and keeps them for the resume commands", async () => {
+    const h = harness({ status: cliStatus({ cliRunning: true }) });
+    await s(h).refresh();
+    h.responses.set("cli sessions", listed(sessions));
+    h.responses.set("cli quit-sessions", { ok: true, output: "{}" });
+    h.responses.set("cli quit-sessions 7 8", { ok: true, output: JSON.stringify({ ok: true, quit: sessions, stillRunning: [] }) });
+    await s(h).choose("cli", B);
+    expect(s(h).sessions).toEqual(sessions);
+    await s(h).startSwitch();
+    expect(ran(h)).toEqual(["cli quit-sessions 7 8", `cli switch ${B}`]);
+    expect((s(h).flow as { quit: object[] }).quit).toEqual(sessions);
+  });
+
+  it("a session opened after the list was shown is never quit without a question", async () => {
+    const h = harness({ status: cliStatus({ cliRunning: true }) });
+    await s(h).refresh();
+    h.responses.set("cli sessions", listed([sessions[0]]));
+    await s(h).choose("cli", B);
+    h.responses.set("cli sessions", listed(sessions));
+    await s(h).startSwitch();
+    expect(ran(h)).toEqual([]);
+    expect(s(h).choice).toEqual({ cli: B });
+    expect(s(h).sessions).toEqual(sessions);
+    expect(s(h).busy).toBeNull();
+  });
+
+  it("Windows: the app never quits a session; the user does, then the switch runs", async () => {
+    const h = harness({ status: cliStatus({ cliRunning: true }), platform: "windows" });
+    await s(h).refresh();
+    h.responses.set("cli sessions", listed(sessions));
+    await s(h).choose("cli", B);
+    await s(h).startSwitch();
+    expect(ran(h)).toEqual([]);
+    h.responses.set("cli sessions", listed([]));
+    await s(h).readSessions();
+    expect(s(h).sessions).toEqual([]);
+    await s(h).startSwitch();
+    expect(ran(h)).toEqual([`cli switch ${B}`]);
+  });
+
+  it("a session that does not quit stops the whole switch; the ones that quit are kept for the resume commands", async () => {
+    const h = harness({ status: cliStatus({ cliRunning: true }) });
+    await s(h).refresh();
+    h.responses.set("cli sessions", listed(sessions));
+    h.responses.set("cli quit-sessions 7 8", { ok: true, output: JSON.stringify({ ok: false, quit: [sessions[1]], stillRunning: [sessions[0]] }) });
+    await s(h).choose("desktop", B);
+    await s(h).choose("cli", B);
+    await s(h).startSwitch();
+    expect(ran(h)).toEqual(["cli quit-sessions 7 8"]);
+    expect(items(h)).toEqual([
+      { place: "desktop", id: B, state: "skipped", message: null },
+      { place: "cli", id: B, state: "failed", message: "1 claude session did not quit: ~/code/web · GNOME Terminal. Type /exit in its terminal, then try again." },
+    ]);
+    expect((s(h).flow as { quit: object[] }).quit).toEqual([sessions[1]]);
+  });
+
+  it("the desktop app switched but the CLI failed: both results show", async () => {
     const h = harness({ status: cliStatus() });
     await s(h).refresh();
-    h.responses.set("cli sessions", { ok: true, output: JSON.stringify({ sessions: [] }) });
-    await s(h).requestSwitch(s(h).account(B)!, "cli");
-    expect(s(h).pendingTarget).toBe("cli");
-    expect(s(h).pendingSessions).toEqual([]);
-    await s(h).confirmSwitch();
-    expect(h.calls).toContainEqual(["cli", "switch", B]);
-    expect(h.calls.some((c) => c[0] === "cli" && c[1] === "quit-sessions")).toBe(false);
-    expect(h.calls.some((c) => c[0] === "switch")).toBe(false);
-    expect(s(h).banner).toEqual({ kind: "success", text: "The CLI now uses sam@example.com. Start claude again in your terminals." });
+    h.responses.set("cli sessions", listed([]));
+    h.responses.set(`verify ${B}`, { ok: true, output: JSON.stringify({ ok: true }) });
+    h.responses.set(`cli switch ${B}`, { ok: false, output: "claude runs in a terminal." });
+    await s(h).startSwitch({ desktop: B, cli: B });
+    expect(items(h)).toEqual([
+      { place: "desktop", id: B, state: "done", message: null },
+      { place: "cli", id: B, state: "failed", message: "claude runs in a terminal." },
+    ]);
   });
 
-  it("switch CLI only with open sessions: lists them, quits them, then switches, with resume commands", async () => {
-    const h = harness({ status: cliStatus({ cliRunning: true }) });
+  it("the desktop app fails: the CLI is not tried", async () => {
+    const h = harness({ status: cliStatus() });
     await s(h).refresh();
-    h.responses.set("cli sessions", { ok: true, output: JSON.stringify({ sessions }) });
-    h.responses.set("cli quit-sessions", { ok: true, output: JSON.stringify({ ok: true, quit: sessions, stillRunning: [] }) });
-    await s(h).requestSwitch(s(h).account(B)!, "cli");
-    expect(s(h).pendingSessions).toEqual(sessions);
-    await s(h).confirmSwitch();
-    const quitAt = h.calls.findIndex((c) => c.join(" ") === "cli quit-sessions");
-    const switchAt = h.calls.findIndex((c) => c.join(" ") === `cli switch ${B}`);
-    expect(quitAt).toBeGreaterThanOrEqual(0);
-    expect(switchAt).toBeGreaterThan(quitAt);
-    expect(s(h).banner?.text).toBe(
-      "The CLI now uses sam@example.com. 2 claude sessions were quit. To open them again, run:\n" +
-        "cd ~/code/web && claude --continue\ncd ~/'my app' && claude --continue",
-    );
+    h.responses.set("cli sessions", listed([]));
+    h.responses.set(`switch ${B}`, { ok: false, output: "Claude did not quit." });
+    await s(h).startSwitch({ desktop: B, cli: B });
+    expect(ran(h)).toEqual([`switch ${B}`]);
+    expect(items(h)?.[1]).toEqual({ place: "cli", id: B, state: "skipped", message: null });
   });
 
-  it("a session that does not quit stops the switch, and the banner names it", async () => {
+  it("Try again keeps the resume commands and the finished part; Switch back stays possible", async () => {
     const h = harness({ status: cliStatus({ cliRunning: true }) });
     await s(h).refresh();
-    h.responses.set("cli sessions", { ok: true, output: JSON.stringify({ sessions }) });
-    h.responses.set("cli quit-sessions", { ok: true, output: JSON.stringify({ ok: false, quit: [sessions[1]], stillRunning: [sessions[0]] }) });
-    await s(h).requestSwitch(s(h).account(B)!, "cli");
-    await s(h).confirmSwitch();
-    expect(h.calls.some((c) => c[0] === "cli" && c[1] === "switch")).toBe(false);
-    expect(s(h).banner).toEqual({
-      kind: "error",
-      text: "1 claude session did not quit, so the CLI did not switch: ~/code/web · GNOME Terminal. Quit it in its terminal (type /exit), then switch again.",
+    h.responses.set("cli sessions", listed(sessions));
+    h.responses.set("cli quit-sessions 7 8", { ok: true, output: JSON.stringify({ ok: true, quit: sessions, stillRunning: [] }) });
+    h.responses.set(`verify ${B}`, { ok: true, output: JSON.stringify({ ok: true }) });
+    h.responses.set(`cli switch ${B}`, { ok: false, output: "no" });
+    await s(h).choose("desktop", B);
+    await s(h).choose("cli", B);
+    await s(h).startSwitch();
+    h.responses.set("cli sessions", listed([]));
+    h.responses.set(`cli switch ${B}`, { ok: true, output: "{}" });
+    await s(h).startSwitch({ cli: B });
+    expect(s(h).flow).toMatchObject({
+      items: [{ place: "desktop", id: B, state: "done" }, { place: "cli", id: B, state: "done" }],
+      quit: sessions,
+      before: { desktop: A, cli: A },
     });
   });
 
-  it("desktop and CLI together: --cli, and the banner says the CLI follows", async () => {
+  it("Try again that needs a new question: cancel brings the result back", async () => {
     const h = harness({ status: cliStatus() });
     await s(h).refresh();
-    h.responses.set("cli sessions", { ok: true, output: JSON.stringify({ sessions: [] }) });
-    h.responses.set(`switch ${B} --cli`, { ok: true, output: JSON.stringify({ ok: true, shared: 0, cli: "switched" }) });
-    h.responses.set(`verify ${B}`, { ok: true, output: JSON.stringify({ ok: true }) });
-    await s(h).requestSwitch(s(h).account(B)!, "both");
-    await s(h).confirmSwitch();
-    expect(s(h).banner).toEqual({ kind: "success", text: "Signed in as sam@example.com. The CLI uses it too." });
+    h.responses.set("cli sessions", listed([]));
+    h.responses.set(`cli switch ${B}`, { ok: false, output: "no" });
+    await s(h).startSwitch({ cli: B });
+    const result = s(h).flow;
+    h.responses.set("cli sessions", listed(sessions));
+    await s(h).startSwitch({ cli: B });
+    expect(s(h).choice).toEqual({ cli: B });
+    s(h).cancelChoice();
+    expect(s(h).flow).toEqual(result);
   });
 
-  it("desktop switch where the CLI was kept: a warning with the engine's reason", async () => {
+  it("a command that failed late, and that recovery finished, shows as done", async () => {
     const h = harness({ status: cliStatus() });
     await s(h).refresh();
-    h.responses.set(`switch ${B} --cli`, { ok: true, output: JSON.stringify({ ok: true, cli: "kept", cliMessage: "claude runs in a terminal." }) });
-    h.responses.set(`verify ${B}`, { ok: true, output: JSON.stringify({ ok: true }) });
-    h.responses.set("cli sessions", { ok: true, output: JSON.stringify({ sessions: [] }) });
-    await s(h).requestSwitch(s(h).account(B)!, "both");
-    await s(h).confirmSwitch();
-    expect(s(h).banner).toEqual({ kind: "warning", text: "Signed in as sam@example.com. The CLI did not switch: claude runs in a terminal." });
+    h.responses.set("cli sessions", listed([]));
+    h.responses.set(`cli switch ${B}`, () => {
+      const st = cliStatus({ cliCurrent: B });
+      h.status = { ...st, accounts: st.accounts.map((a) => ({ ...a, cli: { ...a.cli!, current: a.id === B } })) };
+      return { ok: false, output: "Cannot write ~/.claude.json" };
+    });
+    await s(h).startSwitch({ cli: B });
+    expect(items(h)).toEqual([{ place: "cli", id: B, state: "done", message: null }]);
   });
 
-  it("desktop only while cliOnSwitch is on passes --no-cli and reads no sessions", async () => {
+  it("cliOnSwitch: the CLI choice follows the next desktop choice, a choice by hand does not", async () => {
     const h = harness({ status: cliStatus({}, true) });
     await s(h).refresh();
-    h.responses.set(`verify ${B}`, { ok: true, output: JSON.stringify({ ok: true }) });
-    await s(h).requestSwitch(s(h).account(B)!, "desktop");
-    await s(h).confirmSwitch();
-    expect(h.calls).toContainEqual(["switch", B, "--no-cli"]);
-    expect(h.calls.some((c) => c[0] === "cli")).toBe(false);
+    h.responses.set("cli sessions", listed([]));
+    await s(h).choose("desktop", B);
+    await s(h).choose("desktop", A);
+    expect(s(h).choice).toEqual({});
+    await s(h).choose("cli", C);
+    await s(h).choose("desktop", A);
+    expect(s(h).choice).toEqual({ cli: C });
   });
 
-  it("add a CLI login shows the engine's message; forget runs cli forget", async () => {
+  it("cancel does nothing once a switch or a sign-in started, also while the sessions are read", async () => {
     const h = harness({ status: cliStatus() });
     await s(h).refresh();
-    h.responses.set("cli add", { ok: true, output: JSON.stringify({ ok: true, saved: A, message: "Run claude and /login." }) });
-    await s(h).cliAdd();
-    expect(s(h).banner).toEqual({ kind: "info", text: "Run claude and /login." });
+    h.responses.set("cli sessions", listed([]));
+    await s(h).openSignIn("cli");
+    const gate = deferred<EngineResult>();
+    h.responses.set("cli sessions", () => gate.promise);
+    const p = s(h).startSignIn();
+    s(h).closeSignIn();
+    expect(s(h).signIn?.phase).toBe("saving");
+    gate.resolve(listed(sessions));
+    await p;
+    expect(s(h).signIn?.phase).toBe("ready"); // sessions the user has not seen: ask first
+    expect(ran(h)).toEqual([]);
+    s(h).closeSignIn();
+    expect(s(h).signIn).toBeNull();
+  });
+
+  it("CLI sign-in to another account than asked: says so and keeps waiting", async () => {
+    vi.useFakeTimers();
+    const h = harness({ status: cliStatus() });
+    await s(h).refresh();
+    h.responses.set("cli sessions", listed([]));
+    h.responses.set("cli save", { ok: true, output: JSON.stringify({ ok: true, account: B }) });
+    await s(h).openSignIn("cli", C);
+    const p = s(h).startSignIn();
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(s(h).signIn).toMatchObject({ phase: "waiting", message: "The CLI is signed in to sam@example.com, and that login is saved. Type /login again and sign in to cli@example.com." });
+    h.responses.set("cli save", { ok: true, output: JSON.stringify({ ok: true, account: C }) });
+    await vi.advanceTimersByTimeAsync(3000);
+    await p;
+    expect(s(h).signIn).toMatchObject({ phase: "saved", savedId: C });
+  });
+
+  it("CLI sign-in: quits the listed sessions, signs out here, saves the login once the CLI has one", async () => {
+    vi.useFakeTimers();
+    const h = harness({ status: cliStatus({ cliRunning: true }) });
+    await s(h).refresh();
+    h.responses.set("cli sessions", listed(sessions));
+    h.responses.set("cli quit-sessions 7 8", { ok: true, output: JSON.stringify({ ok: true, quit: sessions, stillRunning: [] }) });
+    h.responses.set("cli add", () => { h.status = signedOutOfCli(); return { ok: true, output: "{}" }; });
+    let saves = 0;
+    h.responses.set("cli save", () => (++saves === 1 ? { ok: false, output: "not signed in" } : { ok: true, output: JSON.stringify({ ok: true, account: C }) }));
+    await s(h).openSignIn("cli");
+    expect(s(h).sessions).toEqual(sessions);
+    const p = s(h).startSignIn();
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(ran(h)).toEqual(["cli quit-sessions 7 8", "cli add"]);
+    h.status = cliStatus({ cliCurrent: C });
+    await vi.advanceTimersByTimeAsync(6000);
+    await p;
+    expect(saves).toBe(2);
+    expect(s(h).signIn).toMatchObject({ phase: "saved", savedId: C });
+  });
+
+  it("CLI sign-in on Windows waits for the user to quit the sessions", async () => {
+    const h = harness({ status: cliStatus({ cliRunning: true }), platform: "windows" });
+    await s(h).refresh();
+    h.responses.set("cli sessions", listed(sessions));
+    await s(h).openSignIn("cli");
+    await s(h).startSignIn();
+    expect(ran(h)).toEqual([]);
+    expect(s(h).signIn?.phase).toBe("ready");
+  });
+
+  it("forget runs cli forget", async () => {
+    const h = harness({ status: cliStatus() });
+    await s(h).refresh();
     await s(h).cliForget(s(h).account(C)!);
     expect(h.calls).toContainEqual(["cli", "forget", C]);
-  });
-
-  it("an engine refusal of cli add shows as an error", async () => {
-    const h = harness({ status: cliStatus() });
-    await s(h).refresh();
-    h.responses.set("cli add", { ok: false, output: "claude runs in a terminal. Quit every claude session first." });
-    await s(h).cliAdd();
-    expect(s(h).banner).toEqual({ kind: "error", text: "claude runs in a terminal. Quit every claude session first." });
   });
 });

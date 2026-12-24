@@ -72,8 +72,8 @@ export function AccountsTab() {
       <button
         type="button"
         disabled={busy}
-        onClick={() => ui.openDialog({ kind: "add" })}
-        className="flex items-center gap-1.5 rounded-md border border-line bg-surface px-2.5 py-1 text-[12px] text-ink hover:bg-wash disabled:opacity-45"
+        onClick={() => void s.openSignIn("desktop")}
+        className="ds-btn"
       >
         <UserPlus size={14} /> Add account…
       </button>
@@ -81,8 +81,8 @@ export function AccountsTab() {
         <button
           type="button"
           disabled={busy}
-          onClick={() => ui.openDialog({ kind: "addCli" })}
-          className="flex items-center gap-1.5 rounded-md border border-line bg-surface px-2.5 py-1 text-[12px] text-ink hover:bg-wash disabled:opacity-45"
+          onClick={() => void s.openSignIn("cli")}
+          className="ds-btn"
         >
           <SquareTerminal size={14} /> Add CLI login…
         </button>
@@ -135,9 +135,9 @@ export function AccountsTab() {
                     <div className="min-w-0">
                       <p className="flex items-center gap-1 text-[13px] font-medium text-ink" title={accountTitle(a)}>
                         <span className="truncate">{accountTitle(a)}</span>
-                        {s.isPinned(a) && <Pin size={11} className="shrink-0 text-faint" aria-label="Pinned" />}
+                        {s.isPinned(a) && <Pin size={11} className="shrink-0 text-secondary" aria-label="Pinned" />}
                       </p>
-                      <p className="truncate text-[11px] text-faint">{settingsSubtitle(a)}</p>
+                      <p className="truncate text-[11px] text-secondary">{settingsSubtitle(a)}</p>
                     </div>
                   </div>
                 </td>
@@ -167,7 +167,7 @@ export function AccountsTab() {
                   <MiniSwitch
                     label={`Show: ${shortTitle(a)}`}
                     checked={!a.hidden}
-                    disabled={busy || (a.current && !a.hidden)}
+                    disabled={busy || ((a.current || cliCurrent(a)) && !a.hidden)}
                     onChange={(v) => void s.setHidden(a, !v)}
                   />
                 </td>

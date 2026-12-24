@@ -52,6 +52,7 @@
   --bar-quiet: #8e8e93;
   --bar-high: #c06a00;
   --bar-critical: #ff453a;
+  --danger: #d7373f; /* fill of a destructive button, with white text; the same in every theme */
   --switch-off: #76767c;
   --ok: #1f7a33;
   --warn: #9a5b00;

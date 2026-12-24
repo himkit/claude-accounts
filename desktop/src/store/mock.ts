@@ -1,17 +1,20 @@
-// Dev mock of the store: the demo data of scripts/demo/claude-switch (README screenshots).
-// It reads and writes no files and runs no engine, so `npm run dev` works in a plain browser.
-// The real store is store/useStore.ts; both satisfy store/contract.ts.
+// The demo for `npm run dev` in a plain browser: the real store (useStore.ts) with a pretend engine that
+// keeps the demo data of the README screenshots in memory. It reads and writes no files.
 //
-// Demo scenes: `?scene=` in the URL (or `window.__demo = { scene }` set before
-// load, e.g. via Playwright addInitScript) switches the data set:
-//   main (default), welcome, empty, busy, hidden.
-// `?theme=light|dark` is read by main.tsx and forces the color scheme.
+// URL parameters:
+//   scene=main|welcome|empty|busy|hidden   the data set
+//   os=windows                             the user quits the claude sessions; here they end by themselves
+//   fail=cli|desktop|login                 that part of a switch fails
+//   dialog=switch|sync|signin|signinCli|add   open that step (other dialogs: store/ui.ts)
+// `window.__demo = { scene }` set before load works too. `?theme=light|dark` is read by main.tsx.
 
 import { create } from "zustand";
-import { orderAfterMove, switchChoices } from "~/core/logic";
-import { liveUsageReason, relative, resetTime, usageBarLabel } from "~/core/format";
-import type { Account, CachedUsage, CliSession, LiveRowState, Status, SyncResult, UsageBar } from "~/core/types";
-import type { AppStore, ConfirmText, UseAppStore } from "./contract";
+import type { Engine } from "~/core/engine";
+import { createNotifier } from "~/core/notifier";
+import { createPrefs, memoryStorage } from "~/core/prefs";
+import type { Account, CachedUsage, CliSession, EngineResult, Status } from "~/core/types";
+import type { AppStore, UseAppStore } from "./contract";
+import { createAppStore } from "./useStore";
 
 const A = "aaaa1111-0000-4000-8000-000000000001";
 const S = "bbbb2222-0000-4000-8000-000000000002";
@@ -20,11 +23,11 @@ const T = "dddd4444-0000-4000-8000-000000000004";
 const now = Math.floor(Date.now() / 1000);
 
 const DEMO_SESSIONS: CliSession[] = [
-  { pid: 1, cwd: "~/code/billing-api", app: "GNOME Terminal" },
-  { pid: 2, cwd: "~/code/web", app: "Visual Studio Code" },
+  { pid: 11, cwd: "~/code/billing-api", app: "GNOME Terminal" },
+  { pid: 12, cwd: "~/code/web", app: "Visual Studio Code" },
 ];
 
-export const DEMO_STATUS: Status = {
+const DEMO_STATUS: Status = {
   current: A,
   signedIn: true,
   claudeRunning: true,
@@ -86,7 +89,7 @@ export const DEMO_STATUS: Status = {
   ],
 };
 
-export const DEMO_LIVE: Record<string, CachedUsage> = {
+const DEMO_LIVE: Record<string, CachedUsage> = {
   [A]: { readAt: now, error: null, limits: [
     { kind: "session", percent: 12, resetsAt: now + 9000, label: null },
     { kind: "weekly_all", percent: 17, resetsAt: now + 4 * 86400, label: null },
@@ -102,311 +105,201 @@ export const DEMO_LIVE: Record<string, CachedUsage> = {
   ] },
 };
 
-const DEMO_SYNC: SyncResult = { changes: 23, accounts: { [A]: 9, [S]: 14 }, skipped: [J, T], dryRun: true };
+const NEW: Account = {
+  id: "eeee5555-0000-4000-8000-000000000005", name: "robin@example.com", sessions: 0, lastUsed: 0, savedLogin: false, savedAt: 0, savedMode: "",
+  current: false, hidden: false, owned: false, switchedAt: 0,
+  details: { email: "robin@example.com", displayName: "Robin", plan: "Pro", orgName: null }, limit: null,
+};
 
-function readScene(): string {
-  try {
-    const w = (globalThis as unknown as { __demo?: { scene?: string } }).__demo;
-    if (w?.scene) return w.scene;
-    if (typeof location !== "undefined") {
-      const q = new URLSearchParams(location.search).get("scene");
-      if (q) return q;
-    }
-  } catch {
-    // No scene hook: fall through to the default data set.
+const q = new URLSearchParams(typeof location === "undefined" ? "" : location.search);
+const scene = (globalThis as { __demo?: { scene?: string } }).__demo?.scene ?? q.get("scene") ?? "main";
+const windows = q.get("os") === "windows";
+const fail = q.get("fail");
+const dialog = q.get("dialog");
+
+function demoEngine(): Engine {
+  const st = structuredClone(DEMO_STATUS);
+  let sessions = [...DEMO_SESSIONS];
+  /** The account the pretend user signs in to next, for each place. */
+  const next: Record<"desktop" | "cli", number> = { desktop: 0, cli: 0 };
+  if (scene === "empty") Object.assign(st, { accounts: [], paused: [], current: "", signedIn: false, cliCurrent: "" });
+  if (scene === "hidden") {
+    st.settings.hidden = [T];
+    st.accounts = st.accounts.map((a) => (a.id === T ? { ...a, hidden: true } : a));
   }
-  return "main";
-}
-
-export const DEMO_IDS = { A, S, J, T };
-
-function initialDemo(): {
-  status: Status;
-  busy: string | null;
-  welcomeDone: boolean;
-  pendingSwitch: Account | null;
-  syncPreview: SyncResult | null;
-} {
-  const scene = readScene();
-  const status: Status = structuredClone(DEMO_STATUS);
-  let busy: string | null = null;
-  let welcomeDone = true;
-  let pendingSwitch: Account | null = null;
-  let syncPreview: SyncResult | null = null;
-  if (scene === "welcome") {
-    welcomeDone = false;
-  } else if (scene === "empty") {
-    status.accounts = [];
-    status.paused = [];
-    status.current = "";
-    status.signedIn = false;
-  } else if (scene === "busy") {
-    busy = "Switching to sam@example.com…";
-  } else if (scene === "hidden") {
-    status.settings.hidden = [T];
-    status.accounts = status.accounts.map((a) => (a.id === T ? { ...a, hidden: true } : a));
-  }
-  // `?dialog=switch|sync` opens an engine confirmation for screenshots.
-  try {
-    const dialog = typeof location !== "undefined" ? new URLSearchParams(location.search).get("dialog") : null;
-    if (dialog === "switch") pendingSwitch = status.accounts.find((a) => a.id === S) ?? null;
-    else if (dialog === "sync") syncPreview = DEMO_SYNC;
-  } catch {
-    // No dialog hook.
-  }
-  return { status, busy, welcomeDone, pendingSwitch, syncPreview };
-}
-
-/** Panel order: pinned first, then the chosen order, then the rest; hidden accounts last while shown. */
-function panelOrder(status: Status, showHidden: boolean): Account[] {
-  const { pinned, order, hidden } = status.settings;
-  const byId = new Map(status.accounts.map((a) => [a.id, a]));
-  const pos = (id: string) => {
-    const i = order.indexOf(id);
-    return i === -1 ? order.length : i;
+  const time = () => Math.floor(Date.now() / 1000);
+  const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  const ok = (o: object = { ok: true }): EngineResult => ({ ok: true, output: JSON.stringify(o) });
+  const no = (output: string): EngineResult => ({ ok: false, output });
+  const change = (id: string, f: (a: Account) => Account) => {
+    st.accounts = st.accounts.map((a) => (a.id === id ? f(a) : a));
   };
-  return [...status.accounts]
-    .filter((a) => showHidden || !hidden.includes(a.id))
-    .sort((a, b) => {
-      const pa = pinned.includes(a.id) ? 0 : 1, pb = pinned.includes(b.id) ? 0 : 1;
-      if (pa !== pb) return pa - pb;
-      const ha = hidden.includes(a.id) ? 1 : 0, hb = hidden.includes(b.id) ? 1 : 0;
-      if (ha !== hb) return ha - hb;
-      return pos(a.id) - pos(b.id);
-    })
-    .map((a) => byId.get(a.id)!);
-}
+  const useDesktop = (id: string) => {
+    st.current = id;
+    st.signedIn = id !== "";
+    st.accounts = st.accounts.map((a) => ({ ...a, current: a.id === id }));
+  };
+  const useCli = (id: string) => {
+    st.cliCurrent = id;
+    st.accounts = st.accounts.map((a) => (a.cli || a.id === id ? { ...a, cli: { saved: false, savedAt: 0, ...a.cli, current: a.id === id } } : a));
+  };
+  /** The pretend user signs in 5 s after the sign-out: to the account the sheet asks for, or a new one. */
+  const signsIn = (place: "desktop" | "cli") => {
+    if (!next[place] || Date.now() < next[place]) return;
+    next[place] = 0;
+    let a = st.accounts.find((x) => x.id === (store.getState().signIn?.id ?? NEW.id));
+    if (!a) st.accounts = [...st.accounts, (a = { ...NEW })];
+    (place === "desktop" ? useDesktop : useCli)(a.id);
+  };
 
-function liveRow(id: string, cache: Record<string, CachedUsage>, liveOn: boolean | null): LiveRowState | null {
-  if (!liveOn) return null;
-  const u = cache[id];
-  if (!u) return null;
-  if (u.limits.length === 0) return { kind: "unavailable", reason: liveUsageReason(u.error ?? "unknown") };
-  const bars: UsageBar[] = u.limits
-    .filter((l) => l.resetsAt == null || l.resetsAt > now)
-    .map((l) => ({
-      label: usageBarLabel(l.kind, l.label),
-      percent: l.percent,
-      resetText: l.resetsAt == null ? null : resetTime(l.resetsAt, now),
-    }));
-  if (bars.length === 0) return { kind: "unavailable", reason: liveUsageReason(u.error ?? "unknown") };
-  return { kind: "bars", bars, lastRead: u.error ? `Last read ${relative(u.readAt)}` : null, reason: u.error ? liveUsageReason(u.error) : null };
-}
-
-const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
-const init = initialDemo();
-
-const store = create<AppStore>()((set, get) => ({
-  status: init.status,
-  busy: init.busy,
-  banner: null,
-  showHidden: false,
-  backups: [
-    { name: "2026-11-09", kind: "daily", time: "2026-11-09", sessions: 307, modified: now - 3600, account: null },
-    { name: "2026-11-08", kind: "daily", time: "2026-11-08", sessions: 301, modified: now - 90000, account: null },
-    { name: "2026-11-07", kind: "pre-restore", time: "2026-11-07", sessions: 296, modified: now - 176400, account: null },
-  ],
-  update: { available: true, latest: "v1.3.1", url: "https://github.com/himkit/claude-accounts/releases/tag/v1.3.1", error: null },
-  liveCache: structuredClone(DEMO_LIVE),
-  liveUsageProblem: null,
-  pendingSwitch: init.pendingSwitch,
-  pendingTarget: "desktop",
-  pendingSessions: [],
-  syncPreview: init.syncPreview,
-  launchAtLogin: false,
-  keepRunning: true,
-  shortcuts: { openPanel: true, nextAccount: true },
-  usageWarningOn: true,
-  successfulSwitches: 3,
-  showStarRequest: true,
-  whatsNewVersion: "1.3.0",
-  welcomeDone: init.welcomeDone,
-  platform: "macos",
-  appVersion: "1.3.0",
-  enginePath: "~/claude-accounts/engine/claude-switch",
-
-  get accounts() { return panelOrder(get().status ?? init.status, true); },
-  get visibleAccounts() {
-    const st = get().status;
-    return st ? panelOrder(st, get().showHidden) : [];
-  },
-  get hiddenCount() { return get().status?.settings.hidden.length ?? 0; },
-  get current() { const st = get().status; return st?.accounts.find((a) => a.id === st.current) ?? null; },
-  get wrongAccountHint() { return null; },
-  get emphasizedSwitchId() {
-    const s = get();
-    const st = liveRow(s.status?.current ?? "", s.liveCache, s.status?.settings.liveUsage ?? null);
-    const activeMax = st?.kind === "bars" ? Math.max(0, ...st.bars.map((b) => b.percent)) : 0;
-    if (activeMax < 70) return null;
-    return s.visibleAccounts.filter((a) => !a.current && a.savedLogin)
-      .map((a) => ({ a, m: s.maxUsage(a) }))
-      .filter((x): x is { a: Account; m: number } => x.m != null)
-      .sort((x, y) => x.m - y.m)[0]?.a.id ?? null;
-  },
-  isPinned: (a) => get().status?.settings.pinned.includes(a.id) ?? false,
-  account: (id) => get().status?.accounts.find((a) => a.id === id) ?? null,
-  maxUsage: (a) => {
-    const st = liveRow(a.id, get().liveCache, get().status?.settings.liveUsage ?? null);
-    return st?.kind === "bars" && st.bars.length ? Math.max(...st.bars.map((b) => b.percent)) : null;
-  },
-  liveState: (id) => liveRow(id, get().liveCache, get().status?.settings.liveUsage ?? null),
-  resetLine: (id) => {
-    const a = get().account(id);
-    if (!a?.limit?.resetsAt || a.limit.resetsAt < now) return null;
-    return `${a.limit.window === "week" ? "Weekly" : "5-hour"} limit resets ${resetTime(a.limit.resetsAt, now)}`;
-  },
-  pausedSubtitle: (p) => `Stopped ${p.stoppedAt.slice(11, 16)} · resets ${p.resets}`,
-  canRemove: (a) => !a.current && !(a.cli?.current ?? false),
-  switchChoices: (a) => {
-    const st = get().status;
-    return st ? switchChoices(st, a) : { primary: null, enabled: [] };
-  },
-  backupTitle: (b) => (b.kind === "pre-restore" ? `Before restore ${b.time ?? b.name}` : b.kind === "removed" ? `Removed account ${b.account ?? "?"} (${b.time ?? b.name})` : b.name),
-  syncPrompt: () => {
-    const r = get().syncPreview;
-    if (!r) return null;
-    const lines = Object.entries(r.accounts).map(([id, n]) => `${n} sessions to ${get().account(id)?.name ?? id.slice(0, 8)}`);
-    return {
-      title: `Sync ${r.changes} sessions between your accounts?`,
-      text: ["• " + lines.join("\n• "), "A backup is made first. Claude quits during the sync and opens again. Accounts that are not marked as mine are not touched."].join("\n\n"),
-      ok: "Sync",
-    } satisfies ConfirmText;
-  },
-  notificationsAllowed: () => true,
-
-  run: async () => ({ ok: true, output: "{}" }),
-  refresh: async () => {},
-  windowFocused: async () => {},
-  recover: async () => { await get().perform("Repairing an unfinished switch…", []); },
-  refreshLiveUsage: async () => {},
-  tick: async () => {},
-  perform: async (label) => { set({ busy: label, banner: null }); await wait(600); set({ busy: null }); return {}; },
-  dismissBanner: () => set({ banner: null }),
-  setShowHidden: (v) => set({ showHidden: v }),
-  setUsageWarning: (on) => set({ usageWarningOn: on }),
-  setLaunchAtLogin: async (on) => { set({ launchAtLogin: on }); },
-  setKeepRunning: async (on) => { set({ keepRunning: on }); },
-  setShortcut: (key, on) => set((s) => ({ shortcuts: { ...s.shortcuts, [key]: on } })),
-  answerStarRequest: () => set({ showStarRequest: false }),
-  closeWhatsNew: () => set({ whatsNewVersion: null }),
-  openGitHub: () => {},
-
-  requestSwitch: async (a, target) => {
-    const t = target ?? get().switchChoices(a).primary ?? "desktop";
-    set({ pendingSwitch: a, pendingTarget: t, pendingSessions: t !== "desktop" && get().status?.cliRunning ? DEMO_SESSIONS : [] });
-  },
-  cancelSwitch: () => set({ pendingSwitch: null, pendingSessions: [] }),
-  confirmSwitch: async () => {
-    const a = get().pendingSwitch;
-    if (!a) return;
-    const st = get().status;
-    const target = get().pendingTarget;
-    set({ pendingSwitch: null, pendingSessions: [] });
-    const withCli = (x: Account): Account => (x.cli ? { ...x, cli: { ...x.cli, current: x.id === a.id } } : x);
-    if (target === "cli") {
-      await get().perform("Switching the CLI…", []);
-      set((s) => ({
-        status: s.status ? { ...s.status, cliCurrent: a.id, cliRunning: false, accounts: s.status.accounts.map(withCli) } : s.status,
-        banner: { kind: "success", text: `The CLI now uses ${a.name}. 2 claude sessions were quit. To open them again, run:\ncd ~/code/billing-api && claude --continue\ncd ~/code/web && claude --continue` },
-      }));
-      return;
+  async function run(args: string[]): Promise<EngineResult> {
+    const [cmd, id] = args;
+    const list = (key: "hidden" | "pinned", on: boolean) => {
+      st.settings[key] = on ? [...new Set([...st.settings[key], id])] : st.settings[key].filter((x) => x !== id);
+    };
+    if (!["status", "tick", "cli"].includes(cmd) || args[1] === "switch" || args[1] === "add") await wait(700);
+    switch (cmd) {
+      case "status":
+        signsIn("desktop");
+        signsIn("cli");
+        return ok({ ...st, cliRunning: sessions.length > 0 });
+      case "switch":
+        if (fail === "desktop") return no("Claude did not quit. Nothing was changed.");
+        useDesktop(id);
+        change(id, (a) => ({ ...a, switchedAt: time() }));
+        return ok({ ok: true, account: id, shared: 0 });
+      case "verify":
+        return ok(fail === "login" ? { ok: false, message: "Claude did not stay signed in. The saved login may have expired. Sign in again in Claude; the app saves the new login." } : { ok: true });
+      case "add":
+        useDesktop("");
+        next.desktop = Date.now() + 5000;
+        return ok();
+      case "save-login":
+        if (next.desktop && Date.now() >= next.desktop) {
+          next.desktop = 0;
+          useDesktop(id);
+        }
+        if (st.current !== id) return ok({ ok: true, saved: false, waiting: true });
+        change(id, (a) => ({ ...a, savedLogin: true, savedAt: time(), savedMode: "signin" }));
+        return ok({ ok: true, saved: true, match: true, account: id });
+      case "cli":
+        switch (args[1]) {
+          case "sessions":
+            return ok({ sessions });
+          case "quit-sessions": {
+            await wait(700);
+            const quit = sessions.filter((x) => args.includes(String(x.pid)));
+            sessions = sessions.filter((x) => !quit.includes(x));
+            return ok({ ok: true, quit, stillRunning: [] });
+          }
+          case "switch":
+            if (fail === "cli") return no("Cannot read the saved CLI login. Nothing was changed.");
+            useCli(args[2]);
+            return ok({ ok: true, account: args[2] });
+          case "add":
+            useCli("");
+            next.cli = Date.now() + 5000;
+            return ok({ ok: true, saved: null });
+          case "save":
+            if (!st.cliCurrent) return no("The claude CLI is not signed in. Run claude, then /login.");
+            change(st.cliCurrent, (a) => ({ ...a, cli: { saved: true, savedAt: time(), current: true } }));
+            return ok({ ok: true, account: st.cliCurrent });
+          case "forget":
+            change(args[2], (a) => ({ ...a, cli: { saved: false, savedAt: 0, current: a.cli?.current ?? false } }));
+        }
+        return ok();
+      case "forget":
+        change(id, (a) => ({ ...a, savedLogin: false, savedAt: 0, savedMode: "" }));
+        return ok();
+      case "remove":
+        st.accounts = st.accounts.filter((a) => a.id !== id);
+        return ok({ ok: true, backup: `removed-${id.slice(0, 8)}` });
+      case "label":
+        change(id, (a) => ({ ...a, name: args[2] }));
+        return ok();
+      case "mine":
+      case "not-mine":
+        change(id, (a) => ({ ...a, owned: cmd === "mine" }));
+        return ok();
+      case "hide":
+      case "unhide":
+        list("hidden", cmd === "hide");
+        change(id, (a) => ({ ...a, hidden: cmd === "hide" }));
+        return ok();
+      case "pin":
+      case "unpin":
+        list("pinned", cmd === "pin");
+        return ok();
+      case "order":
+        st.settings.order = args.slice(1);
+        return ok();
+      case "set":
+        Object.assign(st.settings, { [id]: /^\d+$/.test(args[2]) ? Number(args[2]) : args[2] === "true" });
+        return ok();
+      case "sync":
+        return ok({ changes: 23, accounts: { [A]: 9, [S]: 14 }, skipped: [J, T], dryRun: args.includes("--dry-run") });
+      case "backups":
+        return ok({
+          backups: [
+            { name: "2026-11-09", kind: "daily", time: "2026-11-09", sessions: 307, modified: now - 3600, account: null },
+            { name: "2026-11-08", kind: "daily", time: "2026-11-08", sessions: 301, modified: now - 90000, account: null },
+            { name: "2026-11-07", kind: "pre-restore", time: "2026-11-07", sessions: 296, modified: now - 176400, account: null },
+          ],
+        });
+      case "backup":
+        return ok({ path: "~/Backups/claude-sessions/2026-11-10" });
+      case "restore":
+        return ok({ ok: true, undo: "2026-11-10" });
+      case "update-check":
+        return ok({ available: true, latest: "v1.3.1", url: "https://github.com/himkit/claude-accounts/releases/tag/v1.3.1", error: null });
+      default:
+        return ok();
     }
-    await get().perform(`Switching to ${a.name}…`, []);
-    if (!get().status) return;
-    set((s) => ({
-      status: st && s.status ? {
-        ...s.status,
-        current: a.id,
-        ...(target === "both" ? { cliCurrent: a.id, cliRunning: false } : {}),
-        accounts: s.status.accounts.map((x) => {
-          const y = { ...x, current: x.id === a.id, switchedAt: x.id === a.id ? Math.floor(Date.now() / 1000) : x.switchedAt };
-          return target === "both" ? withCli(y) : y;
-        }),
-      } : s.status,
-      banner: { kind: "success", text: `Signed in as ${a.name}.${target === "both" ? " The CLI uses it too." : ""}` },
-    }));
-  },
-  switchToNext: async () => {
-    const s = get();
-    const mine = s.visibleAccounts.filter((a) => a.owned && a.savedLogin && !a.current);
-    if (mine.length > 0) await s.requestSwitch(mine[0]);
-  },
-  addAccount: async () => { await get().perform("Saving your login…", []); set({ banner: { kind: "info", text: "Sign in to the new account in Claude. The app saves the login within 5 minutes, or when you switch." } }); },
-  signInToSave: async (a) => { await get().perform(`Signing in to ${a.name}…`, []); set({ banner: { kind: "info", text: `Now sign in to ${a.name} in Claude. The app waits for the sign-in.` } }); },
-  syncNow: async () => set({ syncPreview: DEMO_SYNC }),
-  cancelSync: () => set({ syncPreview: null }),
-  confirmSync: async () => { set({ syncPreview: null }); await get().perform("Syncing sessions…", []); set({ banner: { kind: "success", text: "23 sessions synced." } }); },
-  setOwned: async (a, mine) => set((s) => (s.status ? { status: { ...s.status, accounts: s.status.accounts.map((x) => (x.id === a.id ? { ...x, owned: mine } : x)) } } : s)),
-  loadBackups: async () => {},
-  restore: async (b) => { await get().perform(`Restoring ${b.name}…`, []); set({ banner: { kind: "success", text: `Restored ${get().backupTitle(b)}. The previous state was backed up first.` } }); },
-  backup: async () => {
-    await get().perform("Backing up…", []);
-    set((s) => ({
-      backups: [{ name: "2026-12-16", kind: "daily", time: "2026-12-16", sessions: 307, modified: Math.floor(Date.now() / 1000), account: null }, ...s.backups],
-      banner: { kind: "success", text: "Backup saved to ~/Backups/claude-sessions/2026-12-16." },
-    }));
-  },
-  rename: async (a, name) => set((s) => (s.status ? { status: { ...s.status, accounts: s.status.accounts.map((x) => (x.id === a.id ? { ...x, name } : x)) } } : s)),
-  forget: async (a) => set((s) => (s.status ? {
-    status: { ...s.status, accounts: s.status.accounts.map((x) => (x.id === a.id ? { ...x, savedLogin: false, savedAt: 0, savedMode: "" } : x)) },
-    banner: { kind: "success", text: `Forgot the saved login of ${a.name}. Its sessions stay.` },
-  } : s)),
-  cliAdd: async () => {
-    await get().perform("Saving the CLI login…", []);
-    set((s) => ({
-      status: s.status ? { ...s.status, cliCurrent: "", accounts: s.status.accounts.map((x) => (x.cli ? { ...x, cli: { ...x.cli, current: false } } : x)) } : s.status,
-      banner: { kind: "info", text: "The claude CLI is signed out on this computer only. Run claude and sign in with the other account (/login). The app saves that login within 5 minutes. Do not use /logout: it ends the login on the server, and its saved copy stops working too." },
-    }));
-  },
-  cliForget: async (a) => set((s) => (s.status ? {
-    status: { ...s.status, accounts: s.status.accounts.map((x) => (x.id === a.id && x.cli ? { ...x, cli: { ...x.cli, saved: false, savedAt: 0 } } : x)) },
-  } : s)),
-  remove: async (a) => set((s) => (s.status ? {
-    status: { ...s.status, accounts: s.status.accounts.filter((x) => x.id !== a.id) },
-    banner: { kind: "success", text: `Removed ${a.name}. Its sessions moved into the backups.` },
-  } : s)),
-  setHidden: async (a, hide) => set((s) => {
-    if (!s.status) return s;
-    const hidden = hide ? [...new Set([...s.status.settings.hidden, a.id])] : s.status.settings.hidden.filter((id) => id !== a.id);
-    return { status: { ...s.status, settings: { ...s.status.settings, hidden }, accounts: s.status.accounts.map((x) => (x.id === a.id ? { ...x, hidden: hide } : x)) } };
-  }),
-  setPinned: async (a, pin) => set((s) => {
-    if (!s.status) return s;
-    const pinned = pin ? [...new Set([...s.status.settings.pinned, a.id])] : s.status.settings.pinned.filter((id) => id !== a.id);
-    return { status: { ...s.status, settings: { ...s.status.settings, pinned } } };
-  }),
-  reorder: async (ids, to) => set((s) => {
-    if (!s.status) return s;
-    return { status: { ...s.status, settings: { ...s.status.settings, order: orderAfterMove(s.status, ids, to) } } };
-  }),
-  set: async (key, value) => set((s) => (s.status ? { status: { ...s.status, settings: { ...s.status.settings, [key]: value } } } : s)),
-  setNumber: async (key, value) => set((s) => (s.status ? { status: { ...s.status, settings: { ...s.status.settings, [key]: value } } } : s)),
-  open: async () => {},
-  checkForUpdate: async () => { await get().perform("Checking for updates…", []); set({ update: { available: false, latest: "v1.3.0", url: "https://github.com/himkit/claude-accounts/releases", error: null } }); },
-  installUpdate: async () => { set({ update: { available: false, latest: null, url: null, error: null } }); },
-  uninstall: async () => { set({ banner: { kind: "success", text: "The command link is removed. Saved logins, settings and backups stay." } }); },
-  finishWelcome: () => set({ welcomeDone: true }),
-  copyDebugReport: async () => {
-    const text = "Report copied. It has no emails and no account IDs.";
-    try { await navigator.clipboard.writeText("Claude Accounts debug report (demo)"); } catch { /* clipboard needs permission */ }
-    return text;
-  },
-  openLog: async () => {},
-  openFolder: async () => {},
-  openClaude: async () => {},
-  copyAccountId: async (a) => set({ banner: { kind: "success", text: `The account ID of ${a.name} is copied.` } }),
-}));
+  }
+  if (windows) {
+    // The pretend user types /exit in one terminal after the other.
+    const exit = () => { sessions = sessions.slice(1); };
+    setTimeout(exit, 8000);
+    setTimeout(exit, 12000);
+  }
+  return {
+    run,
+    liveUsageFetch: async () => Object.fromEntries(Object.entries(DEMO_LIVE).map(([id, u]) => [id, { ok: u.error === null, limits: u.limits, error: u.error }])),
+    platform: async () => (windows ? "windows" : "linux"),
+    appVersion: async () => "1.3.0",
+    enginePath: async () => "~/claude-accounts/engine/claude-switch",
+    openPath: async () => undefined,
+    setKeepRunning: async () => undefined,
+  };
+}
 
-// A zustand update copies the getters above as plain values, so derive the lists again after each change.
-store.subscribe((s, old) => {
-  if (s.status === old.status && s.showHidden === old.showHidden) return;
-  const st = s.status;
-  store.setState({
-    accounts: st ? panelOrder(st, true) : [],
-    visibleAccounts: st ? panelOrder(st, s.showHidden) : [],
-    hiddenCount: st?.settings.hidden.length ?? 0,
-    current: st?.accounts.find((a) => a.id === st.current) ?? null,
-  });
-});
+const prefs = createPrefs(memoryStorage());
+prefs.setWelcomeDone(scene !== "welcome");
+prefs.setLiveCache(DEMO_LIVE);
+const store = create<AppStore>()(
+  createAppStore({
+    engine: demoEngine(),
+    prefs,
+    notifier: createNotifier({ prefs, send: () => undefined, isPermissionGranted: async () => false, requestPermission: async () => "denied" }),
+    copyText: async (text) => { await navigator.clipboard?.writeText(text).catch(() => undefined); },
+    openUrl: async () => undefined,
+    appVersion: "1.3.0",
+    platform: windows ? "windows" : "linux",
+  }),
+);
+
+void (async () => {
+  store.setState({ enginePath: "~/claude-accounts/engine/claude-switch", whatsNewVersion: q.has("whatsnew") ? "1.3.0" : null });
+  const s = store.getState;
+  await s().refresh();
+  await s().checkForUpdate();
+  await s().loadBackups();
+  if (scene === "busy") store.setState({ busy: "Syncing sessions…" });
+  if (dialog === "switch") await s().choose("cli", A);
+  if (dialog === "sync") await s().syncNow();
+  if (dialog === "add") await s().openSignIn("desktop");
+  if (dialog === "signin") await s().openSignIn("desktop", T);
+  if (dialog === "signinCli") await s().openSignIn("cli", J);
+})();
 
 export const useAppStore: UseAppStore = store;

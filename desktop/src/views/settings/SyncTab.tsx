@@ -40,7 +40,7 @@ export function SyncTab() {
           type="button"
           disabled={busy}
           onClick={() => void s.syncNow()}
-          className="flex items-center gap-1.5 rounded-md border border-line bg-surface px-2.5 py-1 text-[12px] text-ink hover:bg-wash disabled:opacity-45"
+          className="ds-btn"
         >
           <RefreshCw size={14} /> Sync now
         </button>

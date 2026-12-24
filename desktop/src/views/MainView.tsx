@@ -1,474 +1,222 @@
 import { useState } from "react";
-import {
-  Activity,
-  Download,
-  ExternalLink,
-  KeyRound,
-  Pause,
-  Pin,
-  RefreshCw,
-  RotateCw,
-  Settings,
-  Star,
-  SquareTerminal,
-  UserPlus,
-  X,
-} from "lucide-react";
+import { Pause, Settings, Star, UserPlus, X } from "lucide-react";
 import { useAppStore } from "~/store";
 import { useUiStore } from "~/store/ui";
 import { guardBanner } from "~/core/copy";
-import { canSwitchElsewhere, cliCurrent, cliDiffers, cliSaved, cliSupported, SWITCH_TARGET_TEXT } from "~/core/logic";
-import {
-  detailsLine,
-  lastUsedLine,
-  needsSignInToSave,
-  panelSubtitle,
-  panelTitle,
-} from "~/core/format";
-import type { Account, PausedSession } from "~/core/types";
+import { accountLabel, accountTitle, lastUsedLine, planLine, usageLevel } from "~/core/format";
+import { cliSupported, hasLogin, inUse, liveUsageOn } from "~/core/logic";
+import type { Account, Place, UsageBar } from "~/core/types";
 import { Avatar } from "~/components/Avatar";
 import { BannerView } from "~/components/Banner";
 import { RowMenu } from "~/components/RowMenu";
 import { accountMenuItems } from "~/components/accountMenu";
-import { UsageBars } from "~/components/UsageBars";
+import { Button, Choice, Meter, PLACE_ICON, PLACE_NAME, placeText, type ChoiceState } from "~/components/ui";
+import { SwitchBar } from "./SwitchBar";
 
-/** Move focus between account rows with ↑/↓; Enter triggers the row action. */
-function rowKeyNav(e: React.KeyboardEvent<HTMLElement>) {
-  const el = e.currentTarget;
-  if (e.key === "ArrowDown" || e.key === "ArrowUp") {
-    e.preventDefault();
-    const rows = [...document.querySelectorAll<HTMLElement>("[data-acc-row]")];
-    const i = rows.indexOf(el);
-    const next = e.key === "ArrowDown" ? rows[i + 1] : rows[i - 1];
-    next?.focus();
-  } else if (e.key === "Enter" && document.activeElement === el) {
-    el.querySelector<HTMLElement>("[data-primary]")?.click();
-  }
-}
+const columns = (places: Place[]) => ({ gridTemplateColumns: `minmax(0,1fr) 92px 92px ${"124px ".repeat(places.length)}28px` });
 
-function AccountRow({ a, disabled }: { a: Account; disabled: boolean }) {
-  const s = useAppStore();
-  const ui = useUiStore();
-  const live = s.liveState(a.id);
-  const reset = s.resetLine(a.id);
-  const sub = panelSubtitle(a);
-  const det = detailsLine(a);
-  const needSignin = needsSignInToSave(a);
-  const emphasized = s.emphasizedSwitchId === a.id;
-  const pinned = s.isPinned(a);
-  const items = accountMenuItems(a, s, ui.openDialog);
-  const cli = s.status !== null && cliSupported(s.status);
-  const choices = s.switchChoices(a);
-  const primary = choices.primary;
-  // The second line of the Switch button says what a click changes, once the CLI is in play for this account.
-  const detail = cli && primary && (cliSaved(a) || primary !== "desktop") ? SWITCH_TARGET_TEXT[primary].detail : null;
-  const switchClass = emphasized
-    ? "rounded-md px-2.5 py-1 text-[12px] font-medium text-white disabled:opacity-60"
-    : "rounded-md border border-tonal-border bg-tonal px-2.5 py-1 text-[12px] font-medium text-accent-ink disabled:opacity-45";
-
-  return (
-    <article
-      data-acc-row
-      tabIndex={0}
-      aria-label={panelTitle(a)}
-      onKeyDown={rowKeyNav}
-      onContextMenu={(e) => {
-        e.preventDefault();
-        e.currentTarget.querySelector<HTMLElement>('[aria-haspopup="menu"]')?.click();
-      }}
-      className="flex items-start gap-3 rounded-xl border border-line bg-surface px-3 py-2.5"
-      style={a.current ? { background: "var(--current-bg)", boxShadow: "inset 3px 0 0 var(--accent)" } : undefined}
-    >
-      <div className="pt-0.5">
-        <Avatar account={a} size={32} />
-      </div>
-      <div className="min-w-0 flex-1">
-        <div className="flex items-center gap-1.5">
-          <p className="truncate text-[13px] font-semibold text-ink">{panelTitle(a)}</p>
-          {a.savedLogin && (
-            <span title="Saved login" aria-label="Saved login" className="shrink-0 text-faint">
-              <KeyRound size={13} />
-            </span>
-          )}
-          {cli && cliCurrent(a) && (
-            <span
-              title="The claude CLI in your terminals uses this account"
-              aria-label="Used by the CLI"
-              className="flex shrink-0 items-center gap-0.5 rounded-full border border-line px-1.5 py-px text-[10px] font-semibold text-secondary"
-            >
-              <SquareTerminal size={11} aria-hidden /> CLI
-            </span>
-          )}
-          {pinned && (
-            <span title="Pinned" aria-label="Pinned" className="shrink-0 text-faint">
-              <Pin size={13} />
-            </span>
-          )}
-          {a.owned && (
-            <span className="shrink-0 rounded-full border border-tonal-border bg-tonal px-1.5 py-px text-[10px] font-semibold text-accent-ink">
-              Mine
-            </span>
-          )}
-        </div>
-        {sub && <p className="truncate text-[12px] text-secondary">{sub}</p>}
-        {det && det !== sub && <p className="truncate text-[11px] text-faint">{det}</p>}
-        {live?.kind === "bars" && (
-          <>
-            <UsageBars bars={live.bars} />
-            {(live.lastRead || live.reason) && (
-              <p className="mt-1 text-[11px] text-faint">
-                {[live.lastRead, live.reason].filter(Boolean).join(" · ")}
-              </p>
-            )}
-          </>
-        )}
-        {live?.kind === "unavailable" && (
-          <p className="mt-1 text-[11px] text-faint">Usage unavailable: {live.reason}</p>
-        )}
-        <p className="mt-1 text-[11px] text-faint">
-          {[reset, lastUsedLine(a)].filter(Boolean).join(" · ")}
-        </p>
-      </div>
-      <div className="flex shrink-0 flex-col items-end gap-1.5">
-        {a.current ? (
-          <>
-            <span className="rounded-md border border-tonal-border bg-tonal px-2.5 py-1 text-[12px] font-medium text-accent-ink">
-              Current
-            </span>
-            {primary === "cli" && (
-              <button
-                data-primary
-                type="button"
-                disabled={disabled}
-                title={SWITCH_TARGET_TEXT.cli.help}
-                onClick={() => void s.requestSwitch(a, "cli")}
-                className="rounded-md border border-line bg-surface px-2.5 py-1 text-[12px] text-ink hover:bg-wash disabled:opacity-45"
-              >
-                Switch CLI
-              </button>
-            )}
-          </>
-        ) : primary === "cli" && needSignin ? (
-          <button
-            data-primary
-            type="button"
-            disabled={disabled}
-            title={SWITCH_TARGET_TEXT.cli.help}
-            onClick={() => void s.requestSwitch(a, "cli")}
-            className={switchClass}
-            style={emphasized ? { background: "var(--accent)" } : undefined}
-          >
-            Switch CLI
-          </button>
-        ) : needSignin ? (
-          <button
-            data-primary
-            type="button"
-            disabled={disabled}
-            onClick={() => ui.openDialog({ kind: "signin", id: a.id })}
-            className="rounded-md border border-line bg-surface px-2.5 py-1 text-[12px] text-ink hover:bg-wash disabled:opacity-45"
-          >
-            Sign in to save
-          </button>
-        ) : (
-          <button
-            data-primary
-            type="button"
-            disabled={disabled}
-            title={primary ? SWITCH_TARGET_TEXT[primary].help : undefined}
-            onClick={() => void s.requestSwitch(a)}
-            className={switchClass + (detail ? " flex flex-col items-center leading-tight" : "")}
-            style={emphasized ? { background: "var(--accent)" } : undefined}
-          >
-            Switch
-            {detail && <span className="text-[10px] font-normal opacity-80">{detail}</span>}
-          </button>
-        )}
-        <RowMenu label={`Actions for ${panelTitle(a)}`} items={items} disabled={disabled} />
-      </div>
-    </article>
-  );
-}
-
-/** The CLI part of the status line: which account the claude CLI uses, when it is not the desktop's. */
-function cliLine(st: NonNullable<ReturnType<typeof useAppStore>["status"]>): string {
-  if (!st.cliCurrent) return "CLI signed out";
-  if (!cliDiffers(st)) return "CLI on the same account";
-  const c = st.accounts.find((x) => x.id === st.cliCurrent);
-  return `CLI: ${c ? panelTitle(c) : st.cliCurrent.slice(0, 8)}` + (st.cliRunning ? " (running)" : "");
-}
-
-function PausedRow({ p, disabled }: { p: PausedSession; disabled: boolean }) {
-  const s = useAppStore();
-  const reset = s.resetLine(p.account);
-  return (
-    <div className="flex items-center gap-3 rounded-xl border border-line bg-surface px-3 py-2.5">
-      <Pause size={16} className="shrink-0 text-warn" aria-hidden />
-      <div className="min-w-0 flex-1">
-        <p className="truncate text-[13px] font-medium text-ink">{p.title}</p>
-        <p className="text-[11px] text-faint">
-          {[s.pausedSubtitle(p), reset].filter(Boolean).join(" · ")}
-        </p>
-      </div>
-      <button
-        type="button"
-        disabled={disabled}
-        onClick={() => void s.open(p)}
-        className="shrink-0 rounded-md border border-line bg-surface px-2.5 py-1 text-[12px] text-ink hover:bg-wash disabled:opacity-45"
-      >
-        Open
-      </button>
-    </div>
-  );
+/** Arrows move between the choices of the table: up and down in a column, left and right in a row. */
+function moveFocus(e: React.KeyboardEvent) {
+  const el = e.target as HTMLElement;
+  const place = el.dataset?.place;
+  if (!place || !e.key.startsWith("Arrow")) return;
+  e.preventDefault();
+  const rows = [...e.currentTarget.querySelectorAll("[data-acc-row]")];
+  const at = rows.findIndex((r) => r.contains(el));
+  const find = (row: Element | undefined, p: string) => row?.querySelector<HTMLElement>(`[data-place="${p}"]`);
+  if (e.key === "ArrowLeft") find(rows[at], "desktop")?.focus();
+  else if (e.key === "ArrowRight") find(rows[at], "cli")?.focus();
+  else find(rows[at + (e.key === "ArrowDown" ? 1 : -1)], place)?.focus();
 }
 
 export function MainView() {
   const s = useAppStore();
   const ui = useUiStore();
-  const st = s.status;
-  const cur = s.current;
-  const busy = s.busy !== null;
-  const liveOn = st?.settings.liveUsage === true;
-  const guard = st && !s.banner ? guardBanner(st) : null;
-  const paused = st?.paused ?? [];
   const [refreshing, setRefreshing] = useState(false);
+  const st = s.status;
+  const busy = s.busy !== null;
+  const guard = st && !s.banner ? guardBanner(st) : null;
+  const live = st !== null && liveUsageOn(st);
+  const places: Place[] = st && cliSupported(st) ? ["desktop", "cli"] : ["desktop"];
+  const chosen = s.choice.desktop !== undefined || s.choice.cli !== undefined;
   const refresh = async () => {
     setRefreshing(true);
-    try {
-      await s.refresh();
-    } finally {
-      setRefreshing(false);
-    }
+    await s.refresh();
+    await s.refreshLiveUsage({ panelOpened: true });
+    setRefreshing(false);
   };
-
-  const statusLine = !st
-    ? "Reading accounts…"
-    : [
-        s.busy ?? (st.pendingRecovery ? "Repairing…" : st.claudeRunning ? "Claude running" : "Claude is not running"),
-        st.signedIn ? "signed in" : "not signed in",
-        ...(cliSupported(st) && s.busy == null ? [cliLine(st)] : []),
-      ].join(" · ");
+  const add = () => void s.openSignIn("desktop");
 
   return (
-    <div className="flex h-full min-h-0 flex-col">
-      <header className="shrink-0 border-b border-line bg-surface px-5 pt-4 pb-3">
-        <div className="flex items-start gap-3">
-          <div className="min-w-0 flex-1">
-            <h1 className="text-[15px] font-bold text-ink">Claude Accounts</h1>
-            {cur ? (
-              <p className="mt-0.5 truncate text-[12px] text-secondary">
-                {panelTitle(cur)}
-                {[cur.details?.plan, cur.details?.orgName].filter(Boolean).length > 0 &&
-                  ` · ${[cur.details?.plan, cur.details?.orgName].filter(Boolean).join(" · ")}`}
-              </p>
-            ) : (
-              <p className="mt-0.5 text-[12px] text-secondary">No current account</p>
-            )}
-            <p className="mt-0.5 flex items-center gap-1.5 text-[12px] text-secondary" role="status">
-              <span
-                aria-hidden
-                className="inline-block h-[7px] w-[7px] rounded-full"
-                style={{ background: st?.claudeRunning ? "var(--ok)" : "var(--faint)" }}
-              />
-              {statusLine}
-            </p>
-          </div>
-          <div className="flex shrink-0 flex-wrap items-center justify-end gap-1.5">
-            <button
-              type="button"
-              disabled={busy || !st}
-              onClick={() => void s.syncNow()}
-              className="flex items-center gap-1.5 rounded-md border border-line bg-surface px-2.5 py-1 text-[12px] text-ink hover:bg-wash disabled:opacity-45"
-            >
-              <RefreshCw size={14} /> Sync now
-            </button>
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => ui.openDialog({ kind: "add" })}
-              className="flex items-center gap-1.5 rounded-md border border-line bg-surface px-2.5 py-1 text-[12px] text-ink hover:bg-wash disabled:opacity-45"
-            >
-              <UserPlus size={14} /> Add account
-            </button>
-            <button
-              type="button"
-              disabled={busy || !st}
-              aria-pressed={liveOn}
-              title="Live usage from claude.ai (Settings → General)"
-              onClick={() => void s.set("liveUsage", !liveOn)}
-              className={
-                liveOn
-                  ? "flex items-center gap-1.5 rounded-full border border-tonal-border bg-tonal px-2.5 py-1 text-[12px] font-medium text-accent-ink disabled:opacity-45"
-                  : "flex items-center gap-1.5 rounded-full border border-line bg-surface px-2.5 py-1 text-[12px] text-secondary hover:bg-wash disabled:opacity-45"
-              }
-            >
-              <Activity size={14} /> Usage
-            </button>
-            {s.update?.available && (
-              <button
-                type="button"
-                onClick={() => ui.openSettings("about")}
-                title={s.update.latest ? `Version ${s.update.latest} is available` : "An update is available"}
-                className="flex items-center gap-1.5 rounded-full border border-tonal-border bg-tonal px-2.5 py-1 text-[12px] font-medium text-accent-ink"
-              >
-                <Download size={14} /> Update{s.update.latest ? ` ${s.update.latest}` : ""}
-              </button>
-            )}
-            <button
-              type="button"
-              aria-label="Open Claude"
-              title="Open Claude"
-              disabled={busy}
-              onClick={() => void s.openClaude()}
-              className="rounded-md p-1.5 text-secondary hover:bg-wash disabled:opacity-45"
-            >
-              <ExternalLink size={18} />
-            </button>
-            <button
-              type="button"
-              aria-label="Refresh"
-              title="Refresh"
-              disabled={busy || refreshing}
-              onClick={() => void refresh()}
-              className="rounded-md p-1.5 text-secondary hover:bg-wash disabled:opacity-45"
-            >
-              <RotateCw size={18} />
-            </button>
-            <button
-              type="button"
-              aria-label="Settings"
-              title="Settings"
-              onClick={() => ui.setView("settings")}
-              className="rounded-md p-1.5 text-secondary hover:bg-wash"
-            >
-              <Settings size={18} />
-            </button>
-          </div>
-        </div>
-        {s.busy && (
-          <div className="mt-2.5" role="status">
-            <p className="text-[12px] text-secondary">{s.busy}</p>
-            <div className="mt-1 h-[3px] overflow-hidden rounded-full" style={{ background: "var(--bar-track)" }}>
-              <div className="busy-sweep h-full w-[30%] rounded-full" style={{ background: "var(--accent)" }} />
+    <div
+      className="flex h-full min-h-0 flex-col overflow-hidden"
+      onKeyDown={(e) => {
+        if (e.key === "Escape" && chosen) s.cancelChoice();
+        else moveFocus(e);
+      }}
+    >
+      <header className="flex shrink-0 items-center gap-2 px-5 py-3">
+        <h1 className="ds-title flex-1">Accounts</h1>
+        {s.update?.available && <Button kind="link" onClick={() => ui.openSettings("about")}>Update{s.update.latest ? ` to ${s.update.latest}` : ""}</Button>}
+        <Button disabled={busy} onClick={add}><UserPlus size={14} /> Add account</Button>
+        <Button kind="quiet" icon aria-label="Settings" title="Settings" onClick={() => ui.setView("settings")}><Settings size={16} /></Button>
+        <RowMenu
+          label="More actions"
+          disabled={busy || refreshing}
+          items={[
+            { label: "Sync sessions now", disabled: !st, onSelect: () => void s.syncNow() },
+            { label: "Refresh", onSelect: () => void refresh() },
+            { label: "Open Claude", onSelect: () => void s.openClaude() },
+            { label: live ? "Hide live usage" : "Show live usage", disabled: !st, onSelect: () => void s.set("liveUsage", !live) },
+          ]}
+        />
+      </header>
+
+      <div className="min-h-0 flex-1 space-y-3 overflow-y-auto px-5 pb-4">
+        {s.busy && !s.flow && (
+          <div role="status">
+            <p className="ds-meta">{s.busy}</p>
+            <div className="mt-1 h-[3px] overflow-hidden rounded-full bg-track">
+              <div className="busy-sweep h-full w-[30%] rounded-full bg-accent" />
             </div>
           </div>
         )}
-      </header>
+        {s.banner && <BannerView banner={s.banner} onDismiss={() => s.dismissBanner()} />}
+        {guard && <BannerView banner={guard} />}
+        {s.wrongAccountHint && <BannerView banner={{ kind: "warning", text: s.wrongAccountHint }} />}
 
-      <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
-        <div className="mx-auto w-full max-w-[720px] space-y-3">
-          {s.banner && <BannerView banner={s.banner} onDismiss={() => s.dismissBanner()} />}
-          {guard && <BannerView banner={guard} />}
-          {s.wrongAccountHint && <BannerView banner={{ kind: "warning", text: s.wrongAccountHint }} />}
-
-          {s.whatsNewVersion ? (
-            <div className="flex items-start gap-2 rounded-xl border border-line bg-surface px-3 py-2.5">
-              <Star size={16} className="mt-[1px] shrink-0 text-warn" aria-hidden />
-              <p className="min-w-0 flex-1 text-[12px] text-ink">
-                Claude Accounts {s.whatsNewVersion} is installed.{" "}
-                <button
-                  type="button"
-                  onClick={() => s.closeWhatsNew(true)}
-                  className="font-medium text-accent-ink underline"
-                >
-                  See what changed
-                </button>
-              </p>
-              <button
-                type="button"
-                aria-label="Dismiss what's new"
-                onClick={() => s.closeWhatsNew(false)}
-                className="shrink-0 rounded-md p-0.5 text-secondary hover:bg-wash"
-              >
-                <X size={14} />
-              </button>
+        {!st || s.accounts.length === 0 ? (
+          <div className="ds-panel grid justify-items-center px-6 py-16 text-center">
+            <h2 className="ds-title">{st ? "Add your first account" : "Reading accounts"}</h2>
+            {st && (
+              <>
+                <p className="ds-body mt-1 mb-4 max-w-[340px] text-secondary!">Sign in one time for each account. The app saves the login, so a switch needs no new sign-in.</p>
+                <Button kind="primary" disabled={busy} onClick={add}>Add account</Button>
+              </>
+            )}
+          </div>
+        ) : (
+          <section aria-label="Accounts" className="ds-panel">
+            <div className="grid items-center gap-x-4 border-b border-line px-4 py-2" style={columns(places)}>
+              <span className="ds-meta font-medium">Account</span>
+              <span className="ds-meta col-span-2 font-medium">{live ? "Usage" : "Last used"}</span>
+              {places.map((p) => {
+                const Icon = PLACE_ICON[p];
+                return <span key={p} className="ds-meta flex items-center gap-1.5 pl-2 font-medium"><Icon size={14} aria-hidden /> {PLACE_NAME[p]}</span>;
+              })}
             </div>
-          ) : (
-            s.showStarRequest && (
-              <div className="flex items-start gap-2 rounded-xl border border-line bg-surface px-3 py-2.5">
-                <Star size={16} className="mt-[1px] shrink-0 text-warn" aria-hidden />
-                <p className="min-w-0 flex-1 text-[12px] text-ink">
-                  Claude Accounts saved you {s.successfulSwitches} sign-outs. A star on
-                  GitHub helps other people find it.
-                </p>
-                <div className="flex shrink-0 gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => s.answerStarRequest(false)}
-                    className="rounded-md px-2 py-1 text-[12px] text-secondary hover:bg-wash"
-                  >
-                    No thanks
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => s.answerStarRequest(true)}
-                    className="flex items-center gap-1 rounded-md border border-tonal-border bg-tonal px-2 py-1 text-[12px] font-medium text-accent-ink"
-                  >
-                    <Star size={13} /> Star on GitHub
-                  </button>
-                </div>
-              </div>
-            )
-          )}
-
-          {st && s.accounts.length === 0 ? (
-            <div className="flex flex-col items-center rounded-xl border border-line bg-surface px-6 py-10 text-center">
-              <UserPlus size={28} className="text-faint" aria-hidden />
-              <h2 className="mt-3 text-[14px] font-semibold text-ink">No accounts yet</h2>
-              <p className="mt-1 max-w-[380px] text-[13px] text-secondary">
-                Add each account you use with Claude. The app saves its login, so you
-                can switch with one click.
-              </p>
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => ui.openDialog({ kind: "add" })}
-                className="mt-4 rounded-md px-3.5 py-1.5 text-[13px] font-medium text-white disabled:opacity-60"
-                style={{ background: "var(--accent)" }}
-              >
-                Add account
-              </button>
-            </div>
-          ) : (
-            <section aria-label="Accounts">
-              <div className="space-y-2">
-                {s.visibleAccounts.map((a) => (
-                  <AccountRow key={a.id} a={a} disabled={busy} />
-                ))}
-              </div>
-              {s.hiddenCount > 0 && (
-                <button
-                  type="button"
-                  onClick={() => s.setShowHidden(!s.showHidden)}
-                  className="mt-2 rounded-md px-2 py-1 text-[12px] text-secondary hover:bg-wash"
-                >
-                  {s.showHidden
-                    ? `Hide ${s.hiddenCount} hidden ${s.hiddenCount === 1 ? "account" : "accounts"}`
-                    : `Show ${s.hiddenCount} hidden ${s.hiddenCount === 1 ? "account" : "accounts"}`}
-                </button>
-              )}
-            </section>
-          )}
-
-          {paused.length > 0 && (
-            <section aria-label="Stopped on usage limit" className="pt-1">
-              <h2 className="mb-1.5 text-[12px] font-semibold uppercase tracking-wide text-secondary">
-                Stopped on usage limit
-              </h2>
-              <div className="space-y-2">
-                {paused.map((p) => (
-                  <PausedRow key={p.id} p={p} disabled={busy} />
-                ))}
-              </div>
-              {st && canSwitchElsewhere(st) && (
-                <p className="mt-1.5 text-[12px] text-secondary">
-                  Switch accounts to keep going, then type “continue”.
-                </p>
-              )}
-            </section>
-          )}
-        </div>
+            {s.visibleAccounts.map((a) => <Row key={a.id} a={a} places={places} />)}
+          </section>
+        )}
+        {s.hiddenCount > 0 && (
+          <Button kind="link" onClick={() => s.setShowHidden(!s.showHidden)}>
+            {s.showHidden ? "Hide" : "Show"} {s.hiddenCount} hidden {s.hiddenCount === 1 ? "account" : "accounts"}
+          </Button>
+        )}
+        <News />
       </div>
+      {st && s.accounts.length > 0 && <SwitchBar />}
+    </div>
+  );
+}
+
+const limitName = (b: UsageBar) => (b.label === "5h" ? "5-hour" : b.label === "Week" ? "Weekly" : b.label);
+
+function Row({ a, places }: { a: Account; places: Place[] }) {
+  const s = useAppStore();
+  const ui = useUiStore();
+  const busy = s.busy !== null;
+  const now = s.status ? inUse(s.status) : {};
+  const name = accountLabel(a, s.accounts);
+  const live = s.liveState(a.id);
+  const bars = live?.kind === "bars" ? live.bars : [];
+  // The line under the row: what needs attention, and only then.
+  const hot = bars.filter((b) => usageLevel(b.percent) !== "normal");
+  const stopped = s.status?.paused.filter((p) => p.account === a.id) ?? [];
+  const notes = [
+    ...bars.slice(2).filter((b) => hot.includes(b)).map((b) => `${limitName(b)} limit at ${Math.round(b.percent)}%`),
+    hot[0]?.resetText ? `${limitName(hot[0])} limit resets ${hot[0].resetText}` : hot.length === 0 && stopped.length > 0 ? s.resetLine(a.id) : null,
+    live?.kind === "bars" && live.lastRead ? `Usage: ${live.lastRead.toLowerCase()}` : null,
+  ].filter((x): x is string => x !== null);
+
+  const cell = (p: Place) => {
+    const using = now[p] === a.id;
+    if (!hasLogin(a, p) && !using) {
+      return (
+        <Button key={p} kind="link" disabled={busy} style={{ justifySelf: "start" }} data-place={p} data-cell={`${a.id} ${p}`} aria-label={`Sign in to ${name} in the ${placeText(p)}`} onClick={() => void s.openSignIn(p, a.id)}>
+          Sign in
+        </Button>
+      );
+    }
+    const state: ChoiceState = s.choice[p] === a.id ? "next" : using ? (s.choice[p] ? "leaving" : "in-use") : "ready";
+    return <Choice key={p} state={state} data-place={p} data-cell={`${a.id} ${p}`} disabled={busy} label={`${name}, ${placeText(p)}`} onClick={() => void s.choose(p, a.id)} />;
+  };
+
+  return (
+    <article
+      data-acc-row
+      aria-label={name}
+      className="border-line px-4 py-2.5 not-last:border-b"
+      onContextMenu={(e) => {
+        e.preventDefault();
+        e.currentTarget.querySelector<HTMLElement>('[aria-haspopup="menu"]')?.click();
+      }}
+    >
+      <div className="grid items-center gap-x-4" style={columns(places)}>
+        <div className="flex min-w-0 items-center gap-3" title={accountTitle(a)}>
+          <Avatar account={a} size={28} />
+          <div className="min-w-0">
+            <p className="ds-name truncate">{name}</p>
+            <p className="ds-meta truncate">{planLine(a)}</p>
+          </div>
+        </div>
+        {bars.length > 0 ? (
+          <>
+            {bars.slice(0, 2).map((b) => <Meter key={b.label} bar={b} />)}
+            {bars.length === 1 && <span />}
+          </>
+        ) : (
+          <span className="ds-meta col-span-2" title={live?.kind === "unavailable" ? live.reason : undefined}>
+            {live?.kind === "unavailable" ? "Usage unavailable" : lastUsedLine(a)}
+          </span>
+        )}
+        {places.map(cell)}
+        <RowMenu label={`Actions for ${name}`} items={accountMenuItems(a, s, ui.openDialog)} disabled={busy} />
+      </div>
+      {(stopped.length > 0 || notes.length > 0) && (
+        <div className="ds-meta mt-1.5 space-y-1 pl-10">
+          {stopped.map((p) => (
+            <p key={p.id} className="flex min-w-0 items-center gap-1.5">
+              <Pause size={12} className="shrink-0 text-warn" aria-hidden />
+              <span className="truncate">{p.title}: stopped on the limit</span>
+              <button type="button" className="shrink-0 text-accent-ink underline underline-offset-2 disabled:opacity-50" disabled={busy} onClick={() => void s.open(p)}>Open</button>
+            </p>
+          ))}
+          {notes.length > 0 && <p>{notes.join(". ")}</p>}
+        </div>
+      )}
+    </article>
+  );
+}
+
+/** One quiet line after an update, or the request for a star. */
+function News() {
+  const s = useAppStore();
+  if (s.whatsNewVersion) {
+    return (
+      <div className="flex items-center gap-2">
+        <p className="ds-meta">Claude Accounts {s.whatsNewVersion} is installed.</p>
+        <Button kind="link" onClick={() => s.closeWhatsNew(true)}>See what changed</Button>
+        <Button kind="quiet" icon aria-label="Dismiss what's new" title="Dismiss" onClick={() => s.closeWhatsNew(false)}><X size={14} /></Button>
+      </div>
+    );
+  }
+  if (!s.showStarRequest) return null;
+  return (
+    <div className="flex items-center gap-2">
+      <p className="ds-meta">Claude Accounts saved you {s.successfulSwitches} sign-outs. A star on GitHub helps other people find it.</p>
+      <Button kind="link" onClick={() => s.answerStarRequest(true)}><Star size={14} /> Star on GitHub</Button>
+      <Button kind="quiet" onClick={() => s.answerStarRequest(false)}>No thanks</Button>
     </div>
   );
 }
