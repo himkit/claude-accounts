@@ -983,6 +983,22 @@ def test_cli_logins_file_store():
         J("recover")
         check("crash before any change: recover changes nothing", file_acct() == A and live_rt() == "rt-a3")
 
+        # stopped after every step, then recover: one whole login, never a mix, and no token lost
+        for step, want in (("cli-saved", A), ("cli-writing", A), ("cli-keychain", B), ("cli-config", B)):
+            run_cli(dict(env, CLAUDE_SWITCH_CRASH_AFTER=step), "cli", "switch", "BBBBBBBB")
+            pending = os.path.exists(os.path.join(sw, "journal.json"))
+            J("recover")
+            check(f"stopped after {step}: recover leaves the whole login of {want[0]}",
+                  pending and file_acct() == want and live_rt() == ("rt-a3" if want == A else "rt-b2")
+                  and saved_rt(A) == "rt-a3" and saved_rt(B) == "rt-b2" and not os.path.exists(os.path.join(sw, "journal.json")))
+            if want == B:
+                E("cli", "switch", "AAAAAAAA")
+
+        # no token in anything the engine prints
+        for args in (("status",), ("report",), ("list",), ("cli", "sessions")):
+            r = E(*args)
+            check(f"no token in the output of {' '.join(args)}", r.returncode == 0 and "rt-" not in r.stdout + r.stderr)
+
         # files that cannot be read
         good_cfg, good_creds = open(config, "rb").read(), open(creds, "rb").read()
         for bad_name, bad in (("cut", good_cfg[:40]), ("empty", b""), ("list", b'["a list"]')):
@@ -1007,6 +1023,24 @@ def test_cli_logins_file_store():
         check("...status and tick still work", E("status").returncode == 0 and E("tick").returncode == 0)
         with open(creds, "wb") as f:
             f.write(good_creds)
+        for bad_name, bad in (("a login under another name", {"claudeAiOauthV2": {"refreshToken": "rt-x"}, "mcpOAuth": {}}),
+                              ("a list", ["rt-x"])):
+            with open(creds, "w", encoding="utf-8") as f:
+                json.dump(bad, f)
+            r = E("cli", "switch", "BBBBBBBB")
+            add = E("cli", "add")
+            check(f"tokens in an unknown format ({bad_name}): switch and add refused, nothing changed",
+                  r.returncode == 1 and add.returncode == 1 and "Nothing was changed" in r.stderr
+                  and json.load(open(creds, encoding="utf-8")) == bad and file_acct() == A
+                  and not os.path.exists(os.path.join(sw, "journal.json")), r.stderr + add.stderr)
+            check("...status and tick still work", E("status").returncode == 0 and E("tick").returncode == 0)
+        with open(creds, "w", encoding="utf-8") as f:
+            json.dump({"mcpOAuth": {"srv": "keep-me"}}, f)
+        check("only MCP logins in the file: there is no login to lose, so a switch works",
+              E("cli", "switch", "BBBBBBBB").returncode == 0 and live_rt() == "rt-b2" and live().get("mcpOAuth") == {"srv": "keep-me"})
+        with open(creds, "wb") as f:
+            f.write(good_creds)
+        live_login(A, "rt-a3")
         os.remove(creds)
         check("no live file at all: switch makes one, mode 600",
               E("cli", "switch", "BBBBBBBB").returncode == 0 and live_rt() == "rt-b2" and unreadable_by_others(creds))

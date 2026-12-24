@@ -840,8 +840,23 @@ def windows_process_kind(exe, configured, app):
     return "unknown"
 
 
-def _windows_processes(image):
-    """[(pid, full path)] of the processes named `image`; the path is "" when Windows does not tell it."""
+def _windows_kernel32():
+    """kernel32 with the signatures of the process functions this file uses."""
+    import ctypes
+    from ctypes import wintypes
+    k = ctypes.WinDLL("kernel32", use_last_error=True)
+    k.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+    k.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+    k.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    k.OpenProcess.restype = wintypes.HANDLE
+    k.QueryFullProcessImageNameW.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR,
+                                             ctypes.POINTER(wintypes.DWORD)]
+    k.CloseHandle.argtypes = [wintypes.HANDLE]
+    return k
+
+
+def _windows_snapshot(k):
+    """[(pid, parent pid, program name)] of every process, from one Toolhelp snapshot."""
     import ctypes
     from ctypes import wintypes
 
@@ -852,26 +867,7 @@ def _windows_processes(image):
                     ("pcPriClassBase", wintypes.LONG), ("dwFlags", wintypes.DWORD),
                     ("szExeFile", wintypes.WCHAR * 260)]
 
-    k = ctypes.WinDLL("kernel32", use_last_error=True)
-    k.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
-    k.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
     k.Process32FirstW.argtypes = k.Process32NextW.argtypes = [wintypes.HANDLE, ctypes.POINTER(Entry)]
-    k.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
-    k.OpenProcess.restype = wintypes.HANDLE
-    k.QueryFullProcessImageNameW.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR,
-                                             ctypes.POINTER(wintypes.DWORD)]
-    k.CloseHandle.argtypes = [wintypes.HANDLE]
-
-    def path_of(pid):
-        h = k.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
-        if not h:  # 87 = ERROR_INVALID_PARAMETER: the process has ended since the snapshot
-            return None if ctypes.get_last_error() == 87 else ""
-        try:
-            buf, size = ctypes.create_unicode_buffer(32768), wintypes.DWORD(32768)
-            return buf.value if k.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(size)) else ""
-        finally:
-            k.CloseHandle(h)
-
     snap = k.CreateToolhelp32Snapshot(0x2, 0)  # TH32CS_SNAPPROCESS
     if snap is None or snap == ctypes.c_void_p(-1).value:
         raise Fail("Cannot list the running programs. Nothing was changed.")
@@ -880,15 +876,38 @@ def _windows_processes(image):
         entry.dwSize = ctypes.sizeof(Entry)
         more = k.Process32FirstW(snap, ctypes.byref(entry))
         while more:
-            if entry.szExeFile.lower() == image.lower():
-                path = path_of(entry.th32ProcessID)
-                if path is not None:
-                    out.append((entry.th32ProcessID, path))
+            out.append((entry.th32ProcessID, entry.th32ParentProcessID, entry.szExeFile))
             more = k.Process32NextW(snap, ctypes.byref(entry))
         return out
     finally:
         k.CloseHandle(snap)
 
+
+def _windows_exe_path(k, handle):
+    """The full path of the program of an open process, or ""."""
+    import ctypes
+    from ctypes import wintypes
+    buf, size = ctypes.create_unicode_buffer(32768), wintypes.DWORD(32768)
+    return buf.value if k.QueryFullProcessImageNameW(handle, 0, buf, ctypes.byref(size)) else ""
+
+
+def _windows_processes(image):
+    """[(pid, full path)] of the processes named `image`; the path is "" when Windows does not tell it."""
+    import ctypes
+    k, out = _windows_kernel32(), []
+    for pid, _, name in _windows_snapshot(k):
+        if name.lower() != image.lower():
+            continue
+        h = k.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not h:
+            if ctypes.get_last_error() != 87:  # ERROR_INVALID_PARAMETER: the process has ended since the snapshot
+                out.append((pid, ""))
+            continue
+        try:
+            out.append((pid, _windows_exe_path(k, h)))
+        finally:
+            k.CloseHandle(h)
+    return out
 
 def _windows_claude_processes(kind):
     return [(pid, exe) for pid, exe in _windows_processes(_windows_claude_image())
@@ -1208,9 +1227,9 @@ def write_private(path, text):
         os.chmod(path, 0o600)
 
 
-def _dpapi(data, protect):
+def _dpapi(data, protect, entropy=None):
     """Windows DPAPI: encrypt (protect=True) or decrypt bytes for the Windows user who runs the engine.
-    Another user, or a copy of the file on another computer, cannot decrypt them."""
+    Another user, or a copy of the file on another computer, cannot decrypt them. Raises ValueError."""
     import ctypes
     from ctypes import wintypes
 
@@ -1230,15 +1249,21 @@ def _dpapi(data, protect):
     kernel32.LocalFree.argtypes = [ctypes.c_void_p]
     kernel32.LocalFree.restype = ctypes.c_void_p
     inp, _keep_in = blob(data)
-    ent, _keep_ent = blob(b"Claude Accounts CLI login")
+    ent, _keep_ent = blob(entropy) if entropy else (None, None)
     out = Blob()
-    if not fn(ctypes.byref(inp), None, ctypes.byref(ent), None, None, 0x1, ctypes.byref(out)):  # UI_FORBIDDEN
-        raise Fail(f"Cannot {'encrypt' if protect else 'decrypt'} a saved CLI login (Windows error "
-                   f"{ctypes.get_last_error()}).")
+    if not fn(ctypes.byref(inp), None, ctypes.byref(ent) if ent else None, None, None, 0x1, ctypes.byref(out)):  # UI_FORBIDDEN
+        raise ValueError(f"DPAPI {'encrypt' if protect else 'decrypt'} failed: {ctypes.get_last_error()}")
     try:
         return ctypes.string_at(out.pbData, out.cbData)
     finally:
         kernel32.LocalFree(ctypes.cast(out.pbData, ctypes.c_void_p))
+
+
+def _dpapi_cli_login(data, protect):
+    try:
+        return _dpapi(data, protect, b"Claude Accounts CLI login")
+    except ValueError as e:
+        raise Fail(f"Cannot {'encrypt' if protect else 'decrypt'} a saved CLI login ({e}).")
 
 
 def cli_live_raw():
@@ -1284,7 +1309,7 @@ def saved_get(acc):
     except OSError as e:
         raise Fail(f"Cannot read the saved CLI login of {acc[:8]}: {e}")
     if IS_WIN:
-        data = _dpapi(data, False)
+        data = _dpapi_cli_login(data, False)
     return data.decode("utf-8", errors="replace")
 
 
@@ -1295,7 +1320,7 @@ def saved_set(acc, value):
     if not IS_WIN and os.path.isdir(CLI_SAVED_DIR):
         os.chmod(CLI_SAVED_DIR, 0o700)
     data = value.encode("utf-8")
-    write_private(_saved_path(acc), _dpapi(data, True) if IS_WIN else data)
+    write_private(_saved_path(acc), _dpapi_cli_login(data, True) if IS_WIN else data)
     if saved_get(acc) != value:
         raise Fail(f"Cannot save the CLI login of {acc[:8]}: the value did not stay.")
 
@@ -1304,8 +1329,7 @@ def saved_delete(acc):
     if IS_MAC:
         kc_delete(CLI_SAVED_SERVICE, acc)
         return
-    with contextlib.suppress(FileNotFoundError):
-        os.remove(long_path(_saved_path(acc)))
+    remove_path(_saved_path(acc))
 
 
 SECURITY_LINE_MAX = 4000  # `security -i` cuts longer lines
@@ -1392,7 +1416,19 @@ def cli_live_creds():
         creds = json.loads(raw) if raw and raw.strip() else {}
     except ValueError:
         raise Fail(f"{CLI_LIVE_NAME[0].upper()}{CLI_LIVE_NAME[1:]} is not JSON. Nothing was changed.")
-    return creds if isinstance(creds, dict) else {}
+    if not isinstance(creds, dict):
+        raise Fail(f"{CLI_LIVE_NAME[0].upper()}{CLI_LIVE_NAME[1:]} is not a JSON object. Nothing was changed.")
+    return creds
+
+
+def cli_require_known_login():
+    """Stop before a change when the CLI is signed in but its tokens are not where this app knows them: they
+    could not be saved, and the change would lose them. The MCP logins next to them do not matter."""
+    creds = cli_live_creds()
+    if cli_current() and not isinstance(creds.get("claudeAiOauth"), dict) and any(
+            v for k, v in creds.items() if not k.startswith("mcp")):
+        raise Fail(f"{CLI_LIVE_NAME[0].upper()}{CLI_LIVE_NAME[1:]} stores the login in a way this app does not know. "
+                   "Nothing was changed. Update Claude Accounts.", "unknown_layout")
 
 
 # The claude program: the native build (a file named claude, or under ~/.local/share/claude/versions/),
@@ -1426,11 +1462,13 @@ def cli_sessions():
         procs = _windows_procs() if IS_WIN else _linux_procs()
         return cli_sessions_from(procs, APP, os.path.expanduser("~"), windows=IS_WIN, own=os.getpid())
     rows, progs = {}, {}
-    for line in subprocess.run(["ps", "-axo", "pid=,ppid=,args="], capture_output=True, text=True).stdout.splitlines():
+    for line in subprocess.run(["ps", "-axo", "pid=,ppid=,args="], capture_output=True, text=True,
+                               encoding="utf-8", errors="replace").stdout.splitlines():
         parts = line.split(None, 2)
         if len(parts) == 3 and parts[0].isdigit() and parts[1].isdigit():
             rows[int(parts[0])] = (int(parts[1]), parts[2])
-    for line in subprocess.run(["ps", "-axo", "pid=,comm="], capture_output=True, text=True).stdout.splitlines():
+    for line in subprocess.run(["ps", "-axo", "pid=,comm="], capture_output=True, text=True,
+                               encoding="utf-8", errors="replace").stdout.splitlines():
         parts = line.strip().split(None, 1)
         if len(parts) == 2 and parts[0].isdigit():
             progs[int(parts[0])] = parts[1]
@@ -1454,7 +1492,7 @@ def cli_sessions():
     cwds = {}
     if pids:
         out = subprocess.run(["lsof", "-a", "-d", "cwd", "-Fn", "-p", ",".join(map(str, pids))],
-                             capture_output=True, text=True).stdout
+                             capture_output=True, text=True, encoding="utf-8", errors="replace").stdout
         pid = None
         for line in out.splitlines():
             if line.startswith("p"):
@@ -1579,26 +1617,11 @@ def _windows_procs():
     import ctypes
     from ctypes import wintypes
 
-    class Entry(ctypes.Structure):  # PROCESSENTRY32W
-        _fields_ = [("dwSize", wintypes.DWORD), ("cntUsage", wintypes.DWORD), ("th32ProcessID", wintypes.DWORD),
-                    ("th32DefaultHeapID", ctypes.c_size_t), ("th32ModuleID", wintypes.DWORD),
-                    ("cntThreads", wintypes.DWORD), ("th32ParentProcessID", wintypes.DWORD),
-                    ("pcPriClassBase", wintypes.LONG), ("dwFlags", wintypes.DWORD),
-                    ("szExeFile", wintypes.WCHAR * 260)]
-
     class UnicodeString(ctypes.Structure):  # UNICODE_STRING
         _fields_ = [("Length", wintypes.USHORT), ("MaximumLength", wintypes.USHORT), ("Buffer", ctypes.c_void_p)]
 
-    k = ctypes.WinDLL("kernel32", use_last_error=True)
+    k = _windows_kernel32()
     nt = ctypes.WinDLL("ntdll")
-    k.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
-    k.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
-    k.Process32FirstW.argtypes = k.Process32NextW.argtypes = [wintypes.HANDLE, ctypes.POINTER(Entry)]
-    k.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
-    k.OpenProcess.restype = wintypes.HANDLE
-    k.QueryFullProcessImageNameW.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR,
-                                             ctypes.POINTER(wintypes.DWORD)]
-    k.CloseHandle.argtypes = [wintypes.HANDLE]
     nt.NtQueryInformationProcess.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.ULONG,
                                              ctypes.POINTER(wintypes.ULONG)]
     nt.NtQueryInformationProcess.restype = ctypes.c_long
@@ -1608,8 +1631,7 @@ def _windows_procs():
         if not h:
             return "", ""
         try:
-            buf, size = ctypes.create_unicode_buffer(32768), wintypes.DWORD(32768)
-            exe = buf.value if k.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(size)) else ""
+            exe = _windows_exe_path(k, h)
             args, need = "", wintypes.ULONG(0)
             raw = ctypes.create_string_buffer(65536)
             # ProcessCommandLineInformation (60), Windows 8.1 and later
@@ -1621,23 +1643,10 @@ def _windows_procs():
         finally:
             k.CloseHandle(h)
 
-    snap = k.CreateToolhelp32Snapshot(0x2, 0)  # TH32CS_SNAPPROCESS
-    if snap is None or snap == ctypes.c_void_p(-1).value:
-        raise Fail("Cannot list the running programs. Nothing was changed.")
     procs = {}
-    try:
-        entry = Entry()
-        entry.dwSize = ctypes.sizeof(Entry)
-        more = k.Process32FirstW(snap, ctypes.byref(entry))
-        while more:
-            name = entry.szExeFile
-            p = {"ppid": entry.th32ParentProcessID, "name": name, "exe": "", "args": "", "cwd": ""}
-            if name.lower() in ("claude.exe", "node.exe", "bun.exe"):
-                p["exe"], p["args"] = details(entry.th32ProcessID)
-            procs[entry.th32ProcessID] = p
-            more = k.Process32NextW(snap, ctypes.byref(entry))
-    finally:
-        k.CloseHandle(snap)
+    for pid, ppid, name in _windows_snapshot(k):
+        exe, args = details(pid) if name.lower() in ("claude.exe", "node.exe", "bun.exe") else ("", "")
+        procs[pid] = {"ppid": ppid, "name": name, "exe": exe, "args": args, "cwd": ""}
     return procs
 
 
@@ -1690,7 +1699,8 @@ def _ancestor_pids():
         parents = {pid: p.get("ppid") for pid, p in _linux_procs().items()}
     else:
         parents = {}
-        for line in subprocess.run(["ps", "-axo", "pid=,ppid="], capture_output=True, text=True).stdout.splitlines():
+        for line in subprocess.run(["ps", "-axo", "pid=,ppid="], capture_output=True, text=True,
+                               encoding="utf-8", errors="replace").stdout.splitlines():
             parts = line.split()
             if len(parts) == 2 and parts[0].isdigit() and parts[1].isdigit():
                 parents[int(parts[0])] = int(parts[1])
@@ -1824,7 +1834,7 @@ def cli_switch(target, force=False, resolved=False):
         return {"ok": True, "account": target, "unchanged": True}
     with lock():
         cli_config_to_change()  # stop before the journal when the file cannot be read,
-        cli_live_creds()        # or the tokens in use cannot be read
+        cli_require_known_login()  # or the tokens in use cannot be read or saved
         log(f"cli switch to {target}{' (forced while claude runs)' if why else ''}")
         checkpoint("cli-started", op="cli-switch", target=target, source=cli_current())
         cli_save_live("switch")
@@ -1845,7 +1855,8 @@ def cli_add(force=False):
     if cli_running() and not force:
         raise Fail("claude runs in a terminal. Quit every claude session first.", "cli_running")
     with lock():
-        cli_config_to_change()  # stop before the first change when the file cannot be read
+        cli_config_to_change()  # stop before the first change when the file cannot be read,
+        cli_require_known_login()  # or the tokens in use cannot be read or saved
         saved = cli_save_live("switch")
         creds = cli_live_creds()
         if "claudeAiOauth" in creds:
@@ -1860,6 +1871,7 @@ def cli_save():
     with lock():
         if pending():
             raise Fail("A switch is not finished. Run recover first.", "recovery_needed")
+        cli_require_known_login()
         acc = cli_save_live("manual")
     if not acc:
         raise Fail("The claude CLI is not signed in. Run claude, then /login.", "cli_signed_out")
@@ -2321,29 +2333,7 @@ def _dpapi_unprotect(data):
     """Decrypt a DPAPI blob (the Windows Local State os_crypt key) with CryptUnprotectData."""
     if not IS_WIN:
         raise ValueError("DPAPI is only available on Windows")
-    import ctypes
-    from ctypes import wintypes
-
-    class DATA_BLOB(ctypes.Structure):
-        _fields_ = [("cbData", wintypes.DWORD), ("pbData", ctypes.POINTER(ctypes.c_char))]
-
-    buf = ctypes.create_string_buffer(data, len(data))
-    in_blob = DATA_BLOB(len(data), ctypes.cast(buf, ctypes.POINTER(ctypes.c_char)))
-    out_blob = DATA_BLOB()
-    crypt32 = ctypes.WinDLL("crypt32", use_last_error=True)
-    crypt32.CryptUnprotectData.argtypes = [ctypes.POINTER(DATA_BLOB), ctypes.c_void_p,
-                                           ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
-                                           wintypes.DWORD, ctypes.POINTER(DATA_BLOB)]
-    crypt32.CryptUnprotectData.restype = wintypes.BOOL
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    kernel32.LocalFree.argtypes = [ctypes.c_void_p]
-    kernel32.LocalFree.restype = ctypes.c_void_p
-    if not crypt32.CryptUnprotectData(ctypes.byref(in_blob), None, None, None, None, 0, ctypes.byref(out_blob)):
-        raise ValueError(f"DPAPI decrypt failed: {ctypes.get_last_error()}")
-    try:
-        return ctypes.string_at(out_blob.pbData, out_blob.cbData)
-    finally:
-        kernel32.LocalFree(ctypes.cast(out_blob.pbData, ctypes.c_void_p))
+    return _dpapi(data, False)
 
 
 def windows_local_state_key(local_state=None):
