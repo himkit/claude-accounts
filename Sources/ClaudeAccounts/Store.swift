@@ -444,7 +444,7 @@ final class Store: ObservableObject {
     func addAccount() {
         Task {
             guard await Dialog.confirm("Add a desktop login?",
-                "The desktop app quits, saves your current desktop login, and opens signed out. Sign in with the other account. The app saves that desktop login too, so you can switch with one click.",
+                "The desktop app quits, saves your current desktop login, and opens signed out. Sign in with the other account. The app saves that desktop login too, so a switch needs no new sign-in.",
                 ok: "Continue") else { return }
             if await perform("Saving your desktop login…", ["add"]) != nil {
                 banner = .info("Sign in to the new account in the desktop app. The app saves the desktop login within 5 minutes, or when you switch.")

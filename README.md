@@ -2,7 +2,7 @@
 
 > Unofficial. Not made by or affiliated with Anthropic.
 
-A macOS menu bar app that switches the **Claude desktop app** between your accounts with one click, and, if you want, the **`claude` CLI** in your terminals too. You sign in to each account one time. You do not lose sessions.
+A macOS menu bar app that switches the **Claude desktop app** between your accounts, and, if you want, the **`claude` CLI** in your terminals too. You sign in to each account one time. Your sessions stay.
 
 A **window app for Windows and Linux** with the same engine is in [`desktop/`](desktop/README.md) (Tauri 2 + React; see [Windows and Linux](#windows-and-linux)).
 
@@ -32,7 +32,7 @@ Sessions are stored per account. Claude Accounts can sync the session lists of y
 
 ## Features
 
-- **One-click switch** from the menu bar panel.
+- **Switch** from the menu bar panel.
 - **Automatic login save.** Every 5 minutes, the app reads the account Claude uses now, and saves its login when the saved copy is missing or more than 6 hours old.
 - **Two-way session sync** between the accounts that you mark as "mine". You see a preview first, and a backup is made first. Sync never reads or writes accounts that are not "mine".
 - **Stopped on usage limit.** The panel lists sessions that stopped on the usage limit, with the time the limit resets. A notification offers a switch to another of your accounts. The app never switches by itself.

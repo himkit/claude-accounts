@@ -46,9 +46,9 @@ struct WelcomeView: View {
         VStack(alignment: .leading, spacing: 14) {
             Image(systemName: "person.2.circle.fill").font(.system(size: 44)).foregroundStyle(.tint)
             Text("Welcome to Claude Accounts").font(.title2.bold())
-            Text("Switch the Claude desktop app, and if you want the claude CLI, between your accounts with one click. You never lose a session.")
+            Text("Switch the Claude desktop app, and if you want the claude CLI, between your accounts. Your sessions stay.")
             VStack(alignment: .leading, spacing: 10) {
-                point("key.fill", "Sign in to each account one time in the desktop app. The app saves the desktop login and switches with one click.")
+                point("key.fill", "Sign in to each account one time in the desktop app. The app saves the desktop login, so a switch needs no new sign-in.")
                 point("arrow.triangle.2.circlepath", "Keep the session lists of your own accounts in sync.")
                 point("pause.circle", "Get a notification when a session stops on the usage limit.")
                 point("externaldrive", "Daily backups, and a restore that can be undone.")
@@ -98,7 +98,7 @@ struct WelcomeView: View {
             Text("Almost done").font(.title3.bold())
             Form {
                 EngineToggle(title: "Sync sessions on every switch",
-                             help: "Two-way sync between your mine accounts. The first sync shows a preview.",
+                             help: "Two-way sync between the accounts marked as mine. The first sync shows a preview.",
                              key: "syncOnSwitch", value: \.syncOnSwitch)
                 Toggle(isOn: Binding(get: { store.launchAtLogin },
                                      set: { LoginItem.set($0); store.launchAtLogin = LoginItem.isEnabled })) {

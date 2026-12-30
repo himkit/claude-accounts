@@ -232,7 +232,7 @@ func main() async {
     check("sign-in result: engine busy (the tick) keeps waiting",
           Status.signInResult(["ok": true, "saved": false, "waiting": true, "busy": true], title: "Test") == nil)
     check("sign-in result: saved", Status.signInResult(["ok": true, "saved": true, "match": true], title: "Test")
-          == .success("The desktop login of Test is saved. You can now switch the desktop app to it with one click."))
+          == .success("The desktop login of Test is saved. You can now switch the desktop app to it."))
     if case .warning(let t)? = Status.signInResult(["ok": true, "saved": false, "match": false, "message": "Claude is signed in to another account."], title: "Test") {
         check("sign-in result: mismatch is a warning with the engine message", t.contains("another account"))
     } else { check("sign-in result: mismatch is a warning with the engine message", false) }
@@ -411,8 +411,8 @@ func main() async {
     check("a star request from the 10th successful switch", Promotion.shouldAskForStar(successfulSwitches: 10, answered: false)
           && Promotion.shouldAskForStar(successfulSwitches: 25, answered: false))
     check("an answered star request never shows again", !Promotion.shouldAskForStar(successfulSwitches: 50, answered: true))
-    check("star request text", Promotion.starRequestText(successfulSwitches: 12)
-          == "Claude Accounts saved you 12 sign-outs. A star on GitHub helps other people find it.")
+    check("star request text", Promotion.starRequestText
+          == "A star on GitHub helps other people find this app.")
     check("what's new after an update to a release", Promotion.whatsNew(current: "1.3.0", lastSeen: "1.2.0") == "1.3.0")
     check("no what's new on the first install", Promotion.whatsNew(current: "1.3.0", lastSeen: nil) == nil)
     check("no what's new when the version did not change", Promotion.whatsNew(current: "1.3.0", lastSeen: "1.3.0") == nil)

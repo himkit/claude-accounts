@@ -48,19 +48,19 @@ export function WelcomeView({ onDone }: { onDone: () => void }) {
               <Users size={40} className="text-accent" aria-hidden />
               <h1 className="text-[17px] font-bold text-ink">Welcome to Claude Accounts</h1>
               <p className="text-[13px] text-secondary">
-                Switch the Claude desktop app between your accounts with one click. You
-                never lose a session.
+                Switch the Claude desktop app between your accounts. Your
+                sessions stay.
               </p>
               <div className="space-y-2.5">
-                <Point icon={KeyRound} text="Sign in to each account one time. The app saves the login and switches with one click." />
+                <Point icon={KeyRound} text="Sign in to each account one time. The app saves the login, so a switch needs no new sign-in." />
                 <Point icon={ArrowLeftRight} text="Keep the session lists of your own accounts in sync." />
                 <Point icon={Pause} text="Get a notification when a session stops on the usage limit." />
                 <Point icon={Save} text="Daily backups, and a restore that can be undone." />
               </div>
               <p className="text-[12px] text-faint">
                 {st && cliSupported(st)
-                  ? "The `claude` CLI in your terminals has its own login. To switch it too, add a CLI login later (optional): Settings → Accounts → Add CLI login."
-                  : "The Terminal `claude` CLI is not changed. It keeps its own login."}
+                  ? "The claude CLI in your terminals has its own login. To switch it too, add a CLI login later (optional): Settings → Accounts → Add CLI login."
+                  : "The claude CLI in your terminals is not changed. It keeps its own login."}
               </p>
             </div>
           )}
@@ -111,7 +111,7 @@ export function WelcomeView({ onDone }: { onDone: () => void }) {
               <h1 className="text-[16px] font-bold text-ink">Almost done</h1>
               <Toggle
                 label="Sync sessions on every switch"
-                help="Two-way sync between your mine accounts. The first sync shows a preview."
+                help="Two-way sync between the accounts marked as mine. The first sync shows a preview."
                 checked={st?.settings.syncOnSwitch ?? false}
                 onChange={(v) => void s.set("syncOnSwitch", v)}
               />

@@ -3,6 +3,7 @@ import { Pause, Settings, Star, UserPlus, X } from "lucide-react";
 import { useAppStore } from "~/store";
 import { useUiStore } from "~/store/ui";
 import { guardBanner, placeText } from "~/core/copy";
+import { starRequestText } from "~/core/promotion";
 import { accountLabel, accountTitle, lastUsedLine, limitWords, planLine, usageLevel } from "~/core/format";
 import { cliSupported, hasChoice, hasLogin, inUse, liveUsageOn } from "~/core/logic";
 import type { Place } from "~/core/flow";
@@ -210,7 +211,7 @@ function News() {
   if (!s.showStarRequest) return null;
   return (
     <div className="flex items-center gap-2">
-      <p className="ds-meta">Claude Accounts saved you {s.successfulSwitches} sign-outs. A star on GitHub helps other people find it.</p>
+      <p className="ds-meta">{starRequestText()}</p>
       <Button kind="link" onClick={() => s.answerStarRequest(true)}><Star size={14} /> Star on GitHub</Button>
       <Button kind="quiet" onClick={() => s.answerStarRequest(false)}>No thanks</Button>
     </div>

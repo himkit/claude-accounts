@@ -107,7 +107,7 @@ export function AccountsTab() {
           <tr className="border-b border-line text-secondary">
             <th scope="col" className="py-1.5 pr-2 font-medium">Account</th>
             <th scope="col" className="whitespace-nowrap px-1.5 font-medium">Plan</th>
-            <th scope="col" className="whitespace-nowrap px-1.5 font-medium" title="Sessions">Sess.</th>
+            <th scope="col" className="whitespace-nowrap px-1.5 font-medium">Sessions</th>
             <th scope="col" className="whitespace-nowrap px-1.5 font-medium">Switched</th>
             <th scope="col" className="whitespace-nowrap px-1.5 font-medium">{liveOn ? "Usage" : "Limit"}</th>
             <th scope="col" className="whitespace-nowrap px-1.5 font-medium">Login</th>
@@ -145,11 +145,11 @@ export function AccountsTab() {
                   {liveOn ? <UsageCell state={s.liveState(a.id)} /> : lastLimitText(a)}
                 </td>
                 <td className="whitespace-nowrap px-1.5 py-2 text-secondary" title={loginText(a)}>
-                  {a.savedLogin ? (a.current ? "Active" : "Saved") : "—"}
+                  {a.savedLogin ? (a.current ? "In use" : "Saved") : "—"}
                 </td>
                 {cli && (
                   <td className="whitespace-nowrap px-1.5 py-2 text-secondary" title={cliLoginText(a)}>
-                    {cliCurrent(a) ? "Active" : cliSaved(a) ? "Saved" : "—"}
+                    {cliCurrent(a) ? "In use" : cliSaved(a) ? "Saved" : "—"}
                   </td>
                 )}
                 <td className="px-1.5 py-2">

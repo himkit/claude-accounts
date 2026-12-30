@@ -149,7 +149,7 @@ struct AccountRow: View {
                 Text("Sign in on desktop").lineLimit(2).multilineTextAlignment(.center)
             }
                 .buttonStyle(Theme.QuietActionButtonStyle(hoverID: "sign-in")).disabled(store.busy != nil)
-                .help("Sign in to this account in the desktop app one time. The app saves the desktop login. After that, one click switches the desktop app to it.")
+                .help("Sign in to this account in the desktop app one time. The app saves the desktop login. After that, you can switch the desktop app to it.")
         }
     }
 }
@@ -455,7 +455,7 @@ struct StarRequestCard: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .top, spacing: 8) {
                 Image(systemName: "star.fill").foregroundStyle(.yellow)
-                Text(Promotion.starRequestText(successfulSwitches: store.successfulSwitches))
+                Text(Promotion.starRequestText)
                     .font(.system(size: 11)).fixedSize(horizontal: false, vertical: true)
             }
             HStack(spacing: 8) {

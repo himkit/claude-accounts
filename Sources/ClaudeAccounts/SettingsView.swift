@@ -233,9 +233,9 @@ struct SyncTab: View {
     var body: some View {
         Form {
             EngineToggle(title: "Sync sessions on every switch",
-                         help: "Two-way sync between your mine accounts, while Claude is closed for the switch.",
+                         help: "Two-way sync between the accounts marked as mine, while Claude is closed for the switch.",
                          key: "syncOnSwitch", value: \.syncOnSwitch)
-            Section("Mine accounts") {
+            Section("My accounts") {
                 let mine = store.status?.ownedAccounts ?? []
                 if mine.isEmpty {
                     Text("No account is marked as mine. Mark them in the Accounts tab.").foregroundStyle(.secondary)
@@ -253,7 +253,7 @@ struct SyncTab: View {
                         .font(.caption).foregroundStyle(.secondary)
                 }
             } footer: {
-                Text("Rules: the newest copy of a session wins; a session deleted in one mine account is not added to the others; sync never deletes a file; other accounts are not touched.")
+                Text("Rules: the newest copy of a session wins; a session deleted in one account marked as mine is not added to the others; sync never deletes a file; other accounts are not touched.")
                     .font(.caption).foregroundStyle(.secondary)
             }
         }

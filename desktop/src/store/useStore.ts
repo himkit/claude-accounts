@@ -673,7 +673,7 @@ export function createAppStore(deps: AppStoreDeps): StateCreator<AppStore, [], [
       },
 
       async uninstall(): Promise<void> {
-        update({ busy: "Uninstalling…", banner: null });
+        update({ busy: "Removing the command link…", banner: null });
         const r = await get().run(["uninstall"]);
         update({ busy: null });
         if (r.ok) {

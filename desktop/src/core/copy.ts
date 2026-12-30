@@ -182,7 +182,7 @@ export function renamePrompt(a: Account): { title: string; text: string; value: 
 /** Pass 1: the update check opens the release page; the in-app updater comes in a later pass. */
 export function installUpdateConfirm(tag: string): ConfirmText {
   return {
-    title: `Install Claude Accounts ${tag}?`,
+    title: `Get Claude Accounts ${tag}?`,
     text: "The release page opens in your browser. Download the file for your system and run it. Saved logins, settings and backups stay. Claude is not touched.",
     ok: "Open the release page",
   };
@@ -195,9 +195,9 @@ export function uninstallConfirm(platform: Platform, paths?: { base: string; bac
     ? "To remove the app itself, use Settings → Apps → Installed apps."
     : "To remove the app itself, use your package manager.";
   return {
-    title: "Uninstall Claude Accounts?",
+    title: "Remove the claude-switch command link?",
     text:
-      `This removes the claude-switch command link. ${how} Claude and its sessions do not change.\n\n` +
+      `The claude-switch command no longer works in your terminals, and Claude Accounts closes. ${how} Claude and its sessions do not change.\n\n` +
       `These stay, so you can install again without losing anything:\n• Saved logins and settings: ${base}\n• Backups: ${backups}`,
     ok: "Remove the command link",
   };

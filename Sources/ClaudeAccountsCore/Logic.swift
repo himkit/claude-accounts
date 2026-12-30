@@ -126,7 +126,7 @@ public extension Status {
     /// Banner for the result of `claude-switch save-login <account>`, or nil while Claude is not signed in yet.
     static func signInResult(_ json: [String: Any], title: String) -> Banner? {
         if json["saved"] as? Bool == true {
-            return .success("The desktop login of \(title) is saved. You can now switch the desktop app to it with one click.")
+            return .success("The desktop login of \(title) is saved. You can now switch the desktop app to it.")
         }
         if json["match"] as? Bool == false {
             return .warning(json["message"] as? String ?? "The desktop app is signed in to another account. The desktop login of \(title) was not saved.")

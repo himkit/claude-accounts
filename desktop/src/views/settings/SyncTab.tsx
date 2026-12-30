@@ -16,7 +16,7 @@ export function SyncTab() {
     <div className="max-w-[560px]">
       <Toggle
         label="Sync sessions on every switch"
-        help="Two-way sync between your mine accounts. The first sync shows a preview."
+        help="Two-way sync between the accounts marked as mine. The first sync shows a preview."
         checked={on}
         disabled={busy}
         onChange={(v) => void s.set("syncOnSwitch", v)}
