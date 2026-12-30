@@ -852,8 +852,8 @@ describe("Promotion (star request, what's new)", () => {
     expect(promotion.shouldAskForStar(50, true)).toBe(false);
   });
   it("star request text", () => {
-    expect(promotion.starRequestText(12)).toBe(
-      "Claude Accounts saved you 12 sign-outs. A star on GitHub helps other people find it.",
+    expect(promotion.starRequestText()).toBe(
+      "A star on GitHub helps other people find this app.",
     );
   });
   it("what's new after an update to a release", () => {

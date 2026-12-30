@@ -7,6 +7,7 @@ describe("texts name only the user's own system", () => {
     expect(uninstallConfirm("windows").text).toContain("Installed apps");
     expect(uninstallConfirm("windows").text).not.toContain("Linux");
     expect(uninstallConfirm("linux").text).toContain("package manager");
+    expect(uninstallConfirm("linux").text).toContain("Claude Accounts closes");
   });
   it("a login that Windows binds to Claude has a reason in words", () => {
     expect(liveUsageReason("decrypt-app-bound")).not.toContain("decrypt-app-bound");

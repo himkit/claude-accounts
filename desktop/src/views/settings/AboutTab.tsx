@@ -34,7 +34,7 @@ export function AboutTab() {
             onClick={() => ui.openDialog({ kind: "installUpdate" })}
             kind="primary"
           >
-            <Download size={14} /> Install {u.latest}
+            <Download size={14} /> Get {u.latest}…
           </Button>
         )}
       </div>
@@ -58,7 +58,7 @@ export function AboutTab() {
           onClick={() => ui.openDialog({ kind: "uninstall" })}
           style={{ color: "var(--err)" }}
         >
-          Uninstall…
+          Remove the command link…
         </Button>
       </div>
       {reportMsg && (

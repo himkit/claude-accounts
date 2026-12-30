@@ -16,8 +16,8 @@ export function shouldAskForStar(successfulSwitches: number, answered: boolean):
   return !answered && successfulSwitches >= starAfterSwitches;
 }
 
-export function starRequestText(successfulSwitches: number): string {
-  return `Claude Accounts saved you ${successfulSwitches} sign-outs. A star on GitHub helps other people find it.`;
+export function starRequestText(): string {
+  return "A star on GitHub helps other people find this app.";
 }
 
 /** A released version such as "1.3.0", not a development build such as "1.2.0-8-g68e5dc3". */

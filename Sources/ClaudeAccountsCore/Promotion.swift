@@ -19,9 +19,7 @@ public enum Promotion {
         !answered && successfulSwitches >= starAfterSwitches
     }
 
-    public static func starRequestText(successfulSwitches: Int) -> String {
-        "Claude Accounts saved you \(successfulSwitches) sign-outs. A star on GitHub helps other people find it."
-    }
+    public static let starRequestText = "A star on GitHub helps other people find this app."
 
     /// A released version such as "1.3.0", not a development build such as "1.2.0-8-g68e5dc3".
     public static func isRelease(_ version: String) -> Bool {
